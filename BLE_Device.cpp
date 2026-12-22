@@ -53,6 +53,9 @@
 #define CURTAIN3_DATA_SIZE 6
 #define CURTAIN3_DATA_ID '{'
 
+#define CURTAIN4_DATA_SIZE 6
+#define CURTAIN4_DATA_ID '|'
+
 #define ROLLERBLIND_DATA_SIZE 4
 #define ROLLERBLIND_DATA_ID '\''
 #define ROLLERBLIND2_DATA_ID ','
@@ -66,17 +69,17 @@
 #define REMOTE_DATA_SIZE 4
 #define REMOTE_DATA_ID 'b'
 
-#define WATERLEAK_DATA_SIZE 22
+#define WATERLEAK_DATA_SIZE 12
 #define WATERLEAK_DATA_ID '&'
 
 #define PLUG_DATA_SIZE 15
 #define PLUG_DATA_ID '?'
 #define PLUG_RSSI_UPDATE_MS 5000
 
-#define METERPRO_DATA_SIZE 12
+#define METERPRO_DATA_SIZE 14
 #define METERPRO_DATA_ID '4'
 
-#define METERPROCO2_DATA_SIZE 16
+#define METERPROCO2_DATA_SIZE 18
 #define METERPROCO2_DATA_ID '5'
 
 #define USE_LONG_DATA_ID 0
@@ -84,6 +87,37 @@
 #define PRESENCE2_DATA_SIZE 14
 uint8_t PRESENCE2_DATA_LONG_ID1[ 3 ] = { 0x00, 0xcc, 0xc8 };
 uint8_t PRESENCE2_DATA_LONG_ID2[ 3 ] = { 0x10, 0xcc, 0xc8 };
+static const uint8_t CURTAIN4_LONG_ID[ 3 ] = { 0x10, 0xc8, 0xe0 };
+static const uint8_t LOCK_ULTRA_LONG_ID[ 3 ] = { 0x10, 0xa5, 0xb8 };
+static const uint8_t LOCK_ULTRA_MAX_LONG_ID[ 3 ] = { 0x11, 0x9f, 0xb8 };
+static const uint8_t LOCK_ULTRA_MAX_JP_LONG_ID[ 3 ] = { 0x12, 0x72, 0xa8 };
+static const uint8_t LOCK_VISION_PRO_LONG_ID[ 3 ] = { 0x11, 0x69, 0x09 };
+
+static bool MatchesLongId( const uint8_t* id, const uint8_t* expected )
+{
+	return memcmp( id, expected, 3 ) == 0;
+}
+
+static bool IsLockUltraMax( const uint8_t* id )
+{
+	return MatchesLongId( id, LOCK_ULTRA_MAX_LONG_ID ) ||
+	       MatchesLongId( id, LOCK_ULTRA_MAX_JP_LONG_ID );
+}
+
+static bool IsExtendedLock( const uint8_t* id )
+{
+	return MatchesLongId( id, LOCK_ULTRA_LONG_ID ) || IsLockUltraMax( id ) ||
+	       MatchesLongId( id, LOCK_VISION_PRO_LONG_ID );
+}
+
+static uint8_t DeviceType( const uint8_t* data, uint8_t size )
+{
+	uint8_t type = data[ 0 ] & 0x7F;
+	if ( type == 0x4f ) return LOCK_DATA_ID;
+	if ( type == 0x04 ) return LOCKPRO_V368_DATA_ID;
+	if ( type == 1 && size >= 7 ) return USE_LONG_DATA_ID;
+	return type;
+}
 
 void printHex( uint8_t* data, uint8_t len )
 {
@@ -101,9 +135,23 @@ void printHex( uint8_t* data, uint8_t len )
 
 bool ValidateData( uint8_t Type, uint8_t* BLEData, uint16_t BLEDataSize, uint8_t* ManufactureData, uint16_t ManufactureDataSize, bool* unknownType = nullptr )
 {
-	if ( BLEData == nullptr || BLEDataSize == 0 )
+	if ( BLEData == nullptr )
 	{
-		Serial.println( "Invalid BLEData size" );
+		Serial.println( "Invalid BLEData pointer" );
+		return false;
+	}
+
+	if ( BLEDataSize < 3 )
+	{
+		static bool loggedShortData = false;
+		static uint32_t lastShortDataLogMs = 0;
+		uint32_t now = millis();
+		if ( !loggedShortData || ( uint32_t )( now - lastShortDataLogMs ) >= 60000 )
+		{
+			Serial.printf( "Short BLE service data (%u bytes), rejected; further reports limited to once per minute\n", ( unsigned )BLEDataSize );
+			loggedShortData = true;
+			lastShortDataLogMs = now;
+		}
 		return false;
 	}
 
@@ -114,7 +162,33 @@ bool ValidateData( uint8_t Type, uint8_t* BLEData, uint16_t BLEDataSize, uint8_t
 	}
 
 	int expected_size = 0;
-	uint8_t normalizedType = ( Type & 0x7F );
+	uint8_t normalizedType = DeviceType( BLEData, BLEDataSize );
+	size_t capacity = sizeof( BLE_DEVICE::Data );
+	if ( normalizedType == USE_LONG_DATA_ID || normalizedType == LOCK_DATA_ID ||
+	     normalizedType == LOCKPRO_DATA_ID || normalizedType == LOCKPRO_V368_DATA_ID )
+	{
+		if ( ManufactureDataSize > capacity - 4 )
+		{
+			Serial.println( "Manufacturer data exceeds device storage" );
+			return false;
+		}
+	}
+	else if ( normalizedType == BULB_DATA_ID || normalizedType == IOTH_DATA_ID ||
+	          normalizedType == IOTH_DATA_ID2 || normalizedType == BLIND_DATA_ID ||
+	          normalizedType == WATERLEAK_DATA_ID || normalizedType == PLUG_DATA_ID ||
+	          normalizedType == METERPRO_DATA_ID || normalizedType == METERPROCO2_DATA_ID )
+	{
+		if ( ManufactureDataSize > capacity - 1 )
+		{
+			Serial.println( "Manufacturer data exceeds device storage" );
+			return false;
+		}
+	}
+	else if ( BLEDataSize > capacity )
+	{
+		Serial.println( "BLE data exceeds device storage" );
+		return false;
+	}
 
 	switch ( normalizedType )
 	{
@@ -136,8 +210,9 @@ bool ValidateData( uint8_t Type, uint8_t* BLEData, uint16_t BLEDataSize, uint8_t
 		break;
 
 	case BLIND_DATA_ID:
-		if ( ( ManufactureDataSize >= BLIND_DATASIZE - 1 ) ||
-		     ( ManufactureDataSize >= BLIND_DATASIZE2 - 1 ) )
+		if ( BLEDataSize >= 3 &&
+		     ( ManufactureDataSize == BLIND_DATASIZE - 1 ||
+		       ManufactureDataSize == BLIND_DATASIZE2 - 1 ) )
 		{
 			return true;
 		}
@@ -179,14 +254,23 @@ bool ValidateData( uint8_t Type, uint8_t* BLEData, uint16_t BLEDataSize, uint8_t
 	case USE_LONG_DATA_ID:
 		if ( BLEDataSize >= 7 )
 		{
+			if ( MatchesLongId( BLEData + 4, CURTAIN4_LONG_ID ) ||
+			     IsExtendedLock( BLEData + 4 ) )
+			{
+				const size_t required = MatchesLongId( BLEData + 4, CURTAIN4_LONG_ID ) ? 15 : 14;
+				if ( ManufactureData && ManufactureDataSize >= required &&
+				     ManufactureData[ 0 ] == 0x69 && ManufactureData[ 1 ] == 0x09 ) return true;
+				expected_size = required;
+				break;
+			}
 			if ( ( ( PRESENCE2_DATA_LONG_ID1[ 0 ] == BLEData[ 4 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 1 ] == BLEData[ 5 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 2 ] == BLEData[ 6 ] ) ) ||
 			     ( ( PRESENCE2_DATA_LONG_ID2[ 0 ] == BLEData[ 4 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 1 ] == BLEData[ 5 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 2 ] == BLEData[ 6 ] ) ) )
 			{
-				if ( ManufactureDataSize >= PRESENCE2_DATA_SIZE - 1 )
+				if ( ManufactureDataSize >= PRESENCE2_DATA_SIZE )
 				{
 					return true;
 				}
-				expected_size = PRESENCE2_DATA_SIZE - 1;
+				expected_size = PRESENCE2_DATA_SIZE;
 			}
 			else
 			{
@@ -202,7 +286,7 @@ bool ValidateData( uint8_t Type, uint8_t* BLEData, uint16_t BLEDataSize, uint8_t
 		break;
 
 	default:
-		switch ( Type )
+		switch ( normalizedType )
 		{
 		case TH_I_DATA_ID:
 			if ( BLEDataSize >= TH_I_DATA_SIZE )
@@ -231,7 +315,9 @@ bool ValidateData( uint8_t Type, uint8_t* BLEData, uint16_t BLEDataSize, uint8_t
 		case LOCK_DATA_ID:
 		case LOCKPRO_DATA_ID:
 		case LOCKPRO_V368_DATA_ID:
-			if ( BLEDataSize >= LOCK_DATA_SIZE )
+			if ( BLEDataSize >= LOCK_DATA_SIZE && ManufactureData &&
+			     ManufactureDataSize >= ( normalizedType == LOCK_DATA_ID ? 11 : 14 ) &&
+			     ManufactureData[ 0 ] == 0x69 && ManufactureData[ 1 ] == 0x09 )
 			{
 				return true;
 			}
@@ -252,6 +338,14 @@ bool ValidateData( uint8_t Type, uint8_t* BLEData, uint16_t BLEDataSize, uint8_t
 				return true;
 			}
 			expected_size = CURTAIN3_DATA_SIZE;
+			break;
+
+		case CURTAIN4_DATA_ID:
+			if ( BLEDataSize >= CURTAIN4_DATA_SIZE )
+			{
+				return true;
+			}
+			expected_size = CURTAIN4_DATA_SIZE;
 			break;
 
 		case ROLLERBLIND_DATA_ID:
@@ -419,7 +513,6 @@ bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t
                             uint8_t ManufactureDataSize, bool* dataUpdated,
                             bool* failedValidation, bool* unknownType )
 {
-	uint8_t modelType = BLEData[ 0 ] & 0x7F;
 	if ( dataUpdated != nullptr )
 	{
 		*dataUpdated = false;
@@ -433,7 +526,8 @@ bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t
 		*unknownType = false;
 	}
 
-	if ( !ValidateData( BLEData[ 0 ], BLEData, BLEDataSize, ManufactureData, ManufactureDataSize, unknownType ) )
+	if ( BLEData == nullptr || BLEDataSize == 0 ||
+	     !ValidateData( BLEData[ 0 ], BLEData, BLEDataSize, ManufactureData, ManufactureDataSize, unknownType ) )
 	{
 		// Wrong type or wrong data size
 		if ( failedValidation != nullptr )
@@ -443,6 +537,7 @@ bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t
 		return false;
 	}
 
+	uint8_t modelType = DeviceType( BLEData, BLEDataSize );
 	int i = FindDevice( MAC );
 
 	if ( i >= 0 )
@@ -489,6 +584,14 @@ bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t
 		// use manufacture data
 		memcpy( BLE_devices[ NumDevices ].Data + 1, ManufactureData, ManufactureDataSize );
 		BLE_devices[ NumDevices ].Data[ 0 ] = BLEData[ 0 ];
+		BLE_devices[ NumDevices ].Data[ 2 ] = BLEData[ 2 ];
+		BLE_devices[ NumDevices ].DataSize = ManufactureDataSize + 1;
+		break;
+	}
+
+	case BLIND_DATA_ID: {
+		memcpy( BLE_devices[ NumDevices ].Data + 1, ManufactureData, ManufactureDataSize );
+		BLE_devices[ NumDevices ].Data[ 0 ] = BLIND_DATA_ID;
 		BLE_devices[ NumDevices ].Data[ 2 ] = BLEData[ 2 ];
 		BLE_devices[ NumDevices ].DataSize = ManufactureDataSize + 1;
 		break;
@@ -550,6 +653,16 @@ bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t
 		// Check for 3 byte identifier
 		if ( BLEDataSize >= 7 )
 		{
+			if ( modelType == USE_LONG_DATA_ID &&
+			     ( MatchesLongId( BLEData + 4, CURTAIN4_LONG_ID ) ||
+			       IsExtendedLock( BLEData + 4 ) ) )
+			{
+				BLE_devices[ NumDevices ].Data[ 0 ] = USE_LONG_DATA_ID;
+				memcpy( BLE_devices[ NumDevices ].Data + 1, BLEData + 4, 3 );
+				memcpy( BLE_devices[ NumDevices ].Data + 4, ManufactureData, ManufactureDataSize );
+				BLE_devices[ NumDevices ].DataSize = ManufactureDataSize + 4;
+				break;
+			}
 			if ( ( ( PRESENCE2_DATA_LONG_ID1[ 0 ] == BLEData[ 4 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 1 ] == BLEData[ 5 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 2 ] == BLEData[ 6 ] ) ) ||
 			     ( ( PRESENCE2_DATA_LONG_ID2[ 0 ] == BLEData[ 4 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 1 ] == BLEData[ 5 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 2 ] == BLEData[ 6 ] ) ) )
 			{
@@ -604,7 +717,7 @@ bool BLE_Device::CompareDevice( uint8_t Index, int rssi, uint8_t* BLEData,
                                 uint8_t BLEDataSize, uint8_t* ManufactureData,
                                 uint8_t ManufactureDataSize )
 {
-	uint8_t modelType = BLEData[ 0 ] & 0x7F;
+	uint8_t modelType = DeviceType( BLEData, BLEDataSize );
 	switch ( modelType )
 	{
 	case BULB_DATA_ID:
@@ -707,8 +820,9 @@ bool BLE_Device::CompareDevice( uint8_t Index, int rssi, uint8_t* BLEData,
 
 	case BLIND_DATA_ID: {
 		// Compare the blind / tilt differently as it uses manufacture data
+		const uint8_t positionIndex = ( ManufactureDataSize == BLIND_DATASIZE2 - 1 ) ? 10 : 8;
 		if ( ( BLEData[ 2 ] != BLE_devices[ Index ].Data[ 2 ] ) ||
-		     ( ManufactureData[ 10 ] != BLE_devices[ Index ].Data[ 11 ] ) )
+		     ( ManufactureData[ positionIndex ] != BLE_devices[ Index ].Data[ positionIndex + 1 ] ) )
 		{
 			return false;
 		}
@@ -772,7 +886,8 @@ bool BLE_Device::CompareDevice( uint8_t Index, int rssi, uint8_t* BLEData,
 			return false;
 		}
 
-		break;
+		return ManufactureDataSize == BLE_devices[ Index ].DataSize - 4 &&
+		       memcmp( ManufactureData, BLE_devices[ Index ].Data + 4, ManufactureDataSize ) == 0;
 	}
 
 	case LOCKPRO_DATA_ID: {
@@ -809,47 +924,28 @@ bool BLE_Device::CompareDevice( uint8_t Index, int rssi, uint8_t* BLEData,
 	}
 
 	case LOCKPRO_V368_DATA_ID: {
-		// Lock Pro (legacy '$' model id) uses a different manufacturer layout.
-		if ( ManufactureDataSize < 10 || BLE_devices[ Index ].DataSize < 14 )
-		{
-			return false;
-		}
-
-		if ( ManufactureData[ 7 ] != BLE_devices[ Index ].Data[ 11 ] ||
-		     ManufactureData[ 8 ] != BLE_devices[ Index ].Data[ 12 ] ||
-		     ManufactureData[ 9 ] != BLE_devices[ Index ].Data[ 13 ] )
-		{
-			return false;
-		}
-
-		if ( ManufactureDataSize > 11 && BLE_devices[ Index ].DataSize > 15 &&
-		     ManufactureData[ 11 ] != BLE_devices[ Index ].Data[ 15 ] )
-		{
-			return false;
-		}
-
-		break;
+		return ManufactureDataSize == BLE_devices[ Index ].DataSize - 4 &&
+		       memcmp( ManufactureData, BLE_devices[ Index ].Data + 4, ManufactureDataSize ) == 0;
 	}
 
 	case USE_LONG_DATA_ID: {
-		// Check for 3 byte identifier
-		if ( BLEDataSize >= 7 )
+		if ( BLEDataSize >= 7 &&
+		     ( MatchesLongId( BLEData + 4, CURTAIN4_LONG_ID ) ||
+		       IsExtendedLock( BLEData + 4 ) ) )
 		{
-			if ( ( ( PRESENCE2_DATA_LONG_ID1[ 0 ] == BLEData[ 4 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 1 ] == BLEData[ 5 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 2 ] == BLEData[ 6 ] ) ) ||
-			     ( ( PRESENCE2_DATA_LONG_ID2[ 0 ] == BLEData[ 4 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 1 ] == BLEData[ 5 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 2 ] == BLEData[ 6 ] ) ) )
-			{
-				// Presence (mmWave)
-				if ( ( ManufactureData[ 9 ] != BLE_devices[ Index ].Data[ 9 + 4 ] ) ||
-				     ( ManufactureData[ 10 ] != BLE_devices[ Index ].Data[ 10 + 4 ] ) ||
-				     ( ManufactureData[ 12 ] != BLE_devices[ Index ].Data[ 12 + 4 ] ) ||
-				     ( ManufactureData[ 13 ] != BLE_devices[ Index ].Data[ 13 + 4 ] ) )
-				{
-					return false;
-				}
-			}
-
-			break;
+			return memcmp( BLEData + 4, BLE_devices[ Index ].Data + 1, 3 ) == 0 &&
+			       memcmp( ManufactureData, BLE_devices[ Index ].Data + 4, ManufactureDataSize ) == 0;
 		}
+		if ( BLEDataSize >= 7 &&
+		     ( MatchesLongId( BLEData + 4, PRESENCE2_DATA_LONG_ID1 ) ||
+		       MatchesLongId( BLEData + 4, PRESENCE2_DATA_LONG_ID2 ) ) )
+		{
+			if ( ( ManufactureData[ 9 ] != BLE_devices[ Index ].Data[ 9 + 4 ] ) ||
+			     ( ManufactureData[ 10 ] != BLE_devices[ Index ].Data[ 10 + 4 ] ) ||
+			     ( ManufactureData[ 12 ] != BLE_devices[ Index ].Data[ 12 + 4 ] ) ||
+			     ( ManufactureData[ 13 ] != BLE_devices[ Index ].Data[ 13 + 4 ] ) ) return false;
+		}
+		break;
 	}
 
 	default:
@@ -870,7 +966,7 @@ bool BLE_Device::UpdateDevice( uint8_t Index, int rssi, uint8_t* BLEData,
 		return false;
 	}
 
-	uint8_t modelType = BLEData[ 0 ] & 0x7F;
+	uint8_t modelType = DeviceType( BLEData, BLEDataSize );
 	switch ( modelType )
 	{
 	case BULB_DATA_ID:
@@ -907,6 +1003,14 @@ bool BLE_Device::UpdateDevice( uint8_t Index, int rssi, uint8_t* BLEData,
 	case USE_LONG_DATA_ID: {
 		if ( BLEDataSize >= 7 )
 		{
+			if ( MatchesLongId( BLEData + 4, CURTAIN4_LONG_ID ) ||
+			     IsExtendedLock( BLEData + 4 ) )
+			{
+				memcpy( BLE_devices[ Index ].Data + 1, BLEData + 4, 3 );
+				memcpy( BLE_devices[ Index ].Data + 4, ManufactureData, ManufactureDataSize );
+				BLE_devices[ Index ].DataSize = ManufactureDataSize + 4;
+				break;
+			}
 			if ( ( ( PRESENCE2_DATA_LONG_ID1[ 0 ] == BLEData[ 4 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 1 ] == BLEData[ 5 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 2 ] == BLEData[ 6 ] ) ) ||
 			     ( ( PRESENCE2_DATA_LONG_ID2[ 0 ] == BLEData[ 4 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 1 ] == BLEData[ 5 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 2 ] == BLEData[ 6 ] ) ) )
 			{
@@ -968,6 +1072,23 @@ bool BLE_Device::GetSWDevice( uint8_t Index, SWITCHBOT& Device )
 	return false;
 }
 
+static int AppendLockJson( char* buf, int size, int pos, bool& truncated,
+                           const SWITCHBOT& device, const char* model, const char* name )
+{
+	static const char* states[] = { "locked", "unlocked", "locking", "unlocking",
+	                               "locking_stop", "unlocking_stop", "not_fully_locked", "half_locked" };
+	const char* state = device.Lock.calibration && device.Lock.status < 8 ? states[ device.Lock.status ] : "unknown";
+	return AppendJsonf( buf, size, pos, truncated,
+	                    "{\"model\":\"%s\",\"modelName\":\"%s\",\"encrypted\":true,"
+	                    "\"battery\":%u,\"calibration\":%s,\"lockStatus\":%u,\"status\":%u,"
+	                    "\"lockState\":\"%s\",\"doorOpen\":%s,\"locked\":%s,\"sequence\":%u}}",
+	                    model, name, device.Lock.battery, device.Lock.calibration ? "true" : "false",
+	                    device.Lock.status, device.Lock.status, state,
+	                    device.Lock.doorOpen ? "true" : "false",
+	                    device.Lock.calibration && device.Lock.status == 0 ? "true" : "false",
+	                    device.Lock.sequence );
+}
+
 int BLE_Device::DeviceToJson( uint8_t Index, char* Buf, int BufSize,
                               char* macAddress )
 {
@@ -1018,13 +1139,26 @@ int BLE_Device::DeviceToJson( uint8_t Index, char* Buf, int BufSize,
 			break;
 		}
 
+		case CURTAIN4_DATA_ID: {
+			bytes = AppendJsonf(
+			    Buf, BufSize, bytes, truncated,
+			    "{\"model\":\"%c\",\"modelName\":\"WoCurtain4\","
+			    "\"calibration\":%s,\"battery\":%i,\"position\":%i,"
+			    "\"lightLevel\":%i}}",
+			    Device.model, ( Device.curtain.calibration ? "true" : "false" ),
+			    Device.curtain.battery, Device.curtain.position,
+			    Device.curtain.lightLevel );
+
+			break;
+		}
+
 		case ROLLERBLIND_DATA_ID:
 		case ROLLERBLIND2_DATA_ID: {
 			bytes = AppendJsonf(
 			    Buf, BufSize, bytes, truncated,
 			    "{\"model\":\"%c\",\"modelName\":\"WoRollerBlind\","
 			    "\"calibration\":%s,\"battery\":%i,\"position\":%i}}",
-			    Device.model, ( Device.curtain.calibration ? "true" : "false" ),
+			    ROLLERBLIND_DATA_ID, ( Device.curtain.calibration ? "true" : "false" ),
 			    Device.curtain.battery, Device.curtain.position );
 
 			break;
@@ -1053,6 +1187,13 @@ int BLE_Device::DeviceToJson( uint8_t Index, char* Buf, int BufSize,
 		case LOCK_DATA_ID:
 		case LOCKPRO_DATA_ID:
 		case LOCKPRO_V368_DATA_ID: {
+			if ( Device.model != LOCKPRO_DATA_ID )
+			{
+				bytes = AppendLockJson( Buf, BufSize, bytes, truncated, Device,
+				                        Device.model == LOCK_DATA_ID ? "o" : "$",
+				                        Device.model == LOCK_DATA_ID ? "WoLock" : "WoLockPro" );
+				break;
+			}
 			const bool isLockProModel = ( Device.model == LOCKPRO_DATA_ID ) || ( Device.model == LOCKPRO_V368_DATA_ID );
 			const bool isLegacyLockPro = ( Device.model == LOCKPRO_V368_DATA_ID );
 			const char* modelName = isLockProModel ? "WoSmartLockPro" : "WoSmartLock";
@@ -1124,7 +1265,7 @@ int BLE_Device::DeviceToJson( uint8_t Index, char* Buf, int BufSize,
 			                     "{\"model\":\"%c\",\"modelName\":\"WoSensorTH\","
 			                     "\"temperature\":{\"c\": "
 			                     "%0.1f},\"battery\":%i,\"humidity\":%i}}",
-			                     Device.model, Device.thermometer.temperature,
+			                     TH_T_DATA_ID, Device.thermometer.temperature,
 			                     Device.thermometer.battery,
 			                     Device.thermometer.humidity );
 
@@ -1135,7 +1276,7 @@ int BLE_Device::DeviceToJson( uint8_t Index, char* Buf, int BufSize,
 			bytes = AppendJsonf( Buf, BufSize, bytes, truncated,
 			                     "{\"model\":\"%c\",\"modelName\":\"WoPresence\","
 			                     "\"motion\":%i,\"battery\":%i,\"light\":%i}}",
-			                     Device.model, Device.Presence.motion,
+			                     'P', Device.Presence.motion,
 			                     Device.Presence.battery, Device.Presence.light );
 
 			break;
@@ -1184,7 +1325,7 @@ int BLE_Device::DeviceToJson( uint8_t Index, char* Buf, int BufSize,
 			                     "{\"model\":\"%c\",\"modelName\":\"WoIOSensor\","
 			                     "\"temperature\":{\"c\": "
 			                     "%0.1f},\"battery\":%i,\"humidity\":%i}}",
-			                     Device.model, Device.thermometer.temperature,
+			                     TH_T_DATA_ID, Device.thermometer.temperature,
 			                     Device.thermometer.battery,
 			                     Device.thermometer.humidity );
 
@@ -1240,14 +1381,32 @@ int BLE_Device::DeviceToJson( uint8_t Index, char* Buf, int BufSize,
 		}
 
 		case USE_LONG_DATA_ID: {
-			if ( ( ( PRESENCE2_DATA_LONG_ID1[ 0 ] == Device.modelTriByte[ 0 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 1 ] == Device.modelTriByte[ 2 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 2 ] == Device.modelTriByte[ 2 ] ) ) ||
+			if ( MatchesLongId( Device.modelTriByte, CURTAIN4_LONG_ID ) )
+			{
+				bytes = AppendJsonf( Buf, BufSize, bytes, truncated,
+				                     "{\"model\":\"c\",\"modelName\":\"WoCurtain4\",\"encrypted\":true,"
+				                     "\"calibration\":%s,\"battery\":%u,\"position\":%u,\"moving\":%s,\"lightLevel\":0}}",
+				                     Device.curtain.calibration ? "true" : "false", Device.curtain.battery,
+				                     Device.curtain.position, Device.curtain.moving ? "true" : "false" );
+				break;
+			}
+			if ( IsExtendedLock( Device.modelTriByte ) )
+			{
+				const bool ultra = MatchesLongId( Device.modelTriByte, LOCK_ULTRA_LONG_ID );
+				const bool ultraMax = IsLockUltraMax( Device.modelTriByte );
+				bytes = AppendLockJson( Buf, BufSize, bytes, truncated, Device,
+				                        ultra ? "LockUltra" : ultraMax ? "LockUltraMax" : "LockVisionPro",
+				                        ultra ? "WoLockUltra" : ultraMax ? "WoLockUltraMax" : "WoLockVisionPro" );
+				break;
+			}
+			if ( ( ( PRESENCE2_DATA_LONG_ID1[ 0 ] == Device.modelTriByte[ 0 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 1 ] == Device.modelTriByte[ 1 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 2 ] == Device.modelTriByte[ 2 ] ) ) ||
 			     ( ( PRESENCE2_DATA_LONG_ID2[ 0 ] == Device.modelTriByte[ 0 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 1 ] == Device.modelTriByte[ 1 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 2 ] == Device.modelTriByte[ 2 ] ) ) )
 			{
 				bytes = AppendJsonf( Buf, BufSize, bytes, truncated,
 				                     "{\"model\":\"Presence\",\"modelName\":\"Presence(mm)\","
-				                     "\"presence\":%i,\"battery\":%i,\"light\":%i}}",
+				                     "\"presence\":%i,\"battery\":%i,\"light\":%i,\"light_level\":%i}}",
 				                     Device.Presence.motion,
-				                     Device.Presence.battery, Device.Presence.light );
+				                     Device.Presence.battery, Device.Presence.light, Device.Presence.light );
 			}
 			else
 			{
@@ -1386,6 +1545,7 @@ bool BLE_Device::parseDevice( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 
 	case CURTAIN_DATA_ID:
 	case CURTAIN3_DATA_ID:
+	case CURTAIN4_DATA_ID:
 	case ROLLERBLIND_DATA_ID:
 	case ROLLERBLIND2_DATA_ID: {
 		return parseCurtain( Device, SW_Device );
@@ -1433,6 +1593,22 @@ bool BLE_Device::parseDevice( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 	}
 
 	case USE_LONG_DATA_ID: {
+		memcpy( SW_Device.modelTriByte, Device.Data + 1, 3 );
+		if ( MatchesLongId( Device.Data + 1, CURTAIN4_LONG_ID ) )
+		{
+			if ( Device.DataSize < 19 ) return false;
+			const uint8_t* mfg = Device.Data + 6;
+			SW_Device.curtain.calibration = ( mfg[ 7 ] & 1 ) != 0;
+			SW_Device.curtain.position = mfg[ 8 ] & 0x7f;
+			SW_Device.curtain.moving = ( mfg[ 8 ] & 0x80 ) != 0;
+			SW_Device.curtain.battery = mfg[ 12 ] & 0x7f;
+			SW_Device.curtain.lightLevel = 0;
+			return true;
+		}
+		if ( IsExtendedLock( Device.Data + 1 ) )
+		{
+			return parseLock( Device, SW_Device );
+		}
 		if ( ( ( PRESENCE2_DATA_LONG_ID1[ 0 ] == Device.Data[ 1 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 1 ] == Device.Data[ 2 ] ) && ( PRESENCE2_DATA_LONG_ID1[ 2 ] == Device.Data[ 3 ] ) ) ||
 		     ( ( PRESENCE2_DATA_LONG_ID2[ 0 ] == Device.Data[ 1 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 1 ] == Device.Data[ 2 ] ) && ( PRESENCE2_DATA_LONG_ID2[ 2 ] == Device.Data[ 3 ] ) ) )
 		{
@@ -1471,6 +1647,24 @@ bool BLE_Device::parseBot( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 
 bool BLE_Device::parseLock( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 {
+	if ( SW_Device.model == LOCK_DATA_ID || SW_Device.model == LOCKPRO_V368_DATA_ID ||
+	     SW_Device.model == USE_LONG_DATA_ID )
+	{
+		const bool classic = SW_Device.model == LOCK_DATA_ID;
+		if ( Device.DataSize < ( classic ? 15 : 18 ) ) return false;
+		const uint8_t* mfg = Device.Data + 6;
+		memset( &SW_Device.Lock, 0, sizeof( SW_Device.Lock ) );
+		SW_Device.Lock.sequence = mfg[ 6 ];
+		SW_Device.Lock.calibration = ( mfg[ 7 ] & 0x80 ) != 0;
+		SW_Device.Lock.status = classic ? ( ( mfg[ 7 ] >> 4 ) & 7 ) : ( ( mfg[ 7 ] >> 3 ) & 15 );
+		SW_Device.Lock.doorOpen = classic ? ( ( mfg[ 7 ] & 4 ) != 0 ) : ( ( mfg[ 8 ] & 16 ) != 0 );
+		SW_Device.Lock.battery = ( classic ? Device.Data[ 2 ] : mfg[ 9 ] ) & 0x7f;
+		SW_Device.Lock.doubleLockMode = classic ? ( ( mfg[ 8 ] & 0x80 ) != 0 ) : ( ( mfg[ 10 ] & 0x80 ) != 0 );
+		SW_Device.Lock.unclosedAlarm = classic ? ( ( mfg[ 8 ] & 0x20 ) != 0 ) : ( ( mfg[ 11 ] & 0x80 ) != 0 );
+		SW_Device.Lock.unlockedAlarm = classic ? ( ( mfg[ 8 ] & 0x10 ) != 0 ) : ( ( mfg[ 11 ] & 0x40 ) != 0 );
+		SW_Device.Lock.autoLockPaused = classic ? ( ( mfg[ 8 ] & 2 ) != 0 ) : ( ( mfg[ 8 ] & 8 ) != 0 );
+		return true;
+	}
 	if ( Device.DataSize < LOCK_DATA_SIZE )
 	{
 		return false;
@@ -1596,7 +1790,8 @@ bool BLE_Device::parseCurtain( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 	}
 
 	if ( ( Device.DataSize < CURTAIN_DATA_SIZE ) &&
-	     ( Device.DataSize < CURTAIN3_DATA_SIZE ) )
+	     ( Device.DataSize < CURTAIN3_DATA_SIZE ) &&
+	     ( Device.DataSize < CURTAIN4_DATA_SIZE ) )
 	{
 		return false;
 	}
@@ -1698,9 +1893,9 @@ bool BLE_Device::parseThermometer( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 	uint8_t byte4 = Device.Data[ 4 ];
 	uint8_t byte5 = Device.Data[ 5 ];
 
-	uint8_t temp_sign = ( byte4 & 0b10000000 ) ? 1 : -1;
+	int temp_sign = ( byte4 & 0b10000000 ) ? 1 : -1;
 	SW_Device.thermometer.temperature =
-	    temp_sign * ( ( byte4 & 0b01111111 ) + ( ( float )byte3 / 10 ) );
+	    temp_sign * ( ( byte4 & 0b01111111 ) + ( ( float )( byte3 & 0b01111111 ) / 10 ) );
 
 	SW_Device.thermometer.humidity = ( byte5 & 0b01111111 );
 	SW_Device.thermometer.battery = ( byte2 & 0b01111111 );
@@ -1738,7 +1933,7 @@ bool BLE_Device::parsePresence( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 
 bool BLE_Device::parsePresence2( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 {
-	if ( Device.DataSize != PRESENCE2_DATA_SIZE + 4 )
+	if ( Device.DataSize < PRESENCE2_DATA_SIZE + 4 )
 	{
 		return false;
 	}
@@ -1749,7 +1944,7 @@ bool BLE_Device::parsePresence2( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 	uint8_t byte7 = Device.Data[ 7 + 4 + 2 ];
 	uint8_t byte11 = Device.Data[ 11 + 4 + 2 ];
 
-	SW_Device.Presence.light = ( byte11 & 0x1F );
+	SW_Device.Presence.light = ( byte11 & 0x0F );
 	SW_Device.Presence.motion = ( ( byte7 & 0x40 ) != 0 );
 	SW_Device.Presence.battery = ( ( byte7 >> 2 ) & 0x03 );
 
@@ -1849,7 +2044,7 @@ bool BLE_Device::parseBulb( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 
 bool BLE_Device::parseWaterLeak( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 {
-	if ( Device.DataSize != WATERLEAK_DATA_SIZE )
+	if ( Device.DataSize < WATERLEAK_DATA_SIZE )
 	{
 		return false;
 	}

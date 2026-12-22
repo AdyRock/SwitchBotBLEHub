@@ -34,7 +34,7 @@
 #include <esp_heap_caps.h>
 #include <esp_task_wdt.h>
 
-const char* version = "Hello! SwitchBot BLE Hub V2.17";
+const char* version = "Hello! SwitchBot BLE Hub V2.18";
 
 struct POST_BODY_BUFFER
 {
@@ -2843,6 +2843,21 @@ static inline void unlockHistory()
 }
 
 CommandQ BLECommandQ;
+struct EncryptedRelay
+{
+	char id[ 33 ];
+	char address[ 18 ];
+	char state[ 24 ];
+	uint8_t frame[ 32 ];
+	size_t frameLength;
+	uint8_t reply[ 50 ];
+	size_t replyLength;
+	uint32_t updatedAt;
+};
+EncryptedRelay encryptedRelay = {};
+SemaphoreHandle_t encryptedRelayMutex = nullptr;
+volatile bool encryptedRelayActive = false;
+
 AsyncWebServer server( 80 );
 DNSServer dns;
 AsyncUDP udp;
@@ -2869,7 +2884,7 @@ const int led = 14;
 char macAddress[ 18 ];
 unsigned long sendBroadcast = 0;
 uint8_t BLENotifyData[ 50 ];
-int BLENotifyLength = 0;
+volatile int BLENotifyLength = 0;
 uint32_t BLESending = 0;
 volatile bool BLECommandConnectInProgress = false;
 bool RebootRequired = false;
@@ -3184,18 +3199,21 @@ static bool ExtractSwitchBotAdvData( const BLEAdvertisedDevice* advertisedDevice
 	*manufacturerDataLen = 0;
 
 	const std::vector<uint8_t>& payload = advertisedDevice->getPayload();
+	size_t advLength = advertisedDevice->getAdvLength();
+	if ( advLength > payload.size() ) advLength = payload.size();
 	for ( size_t i = 0; i < payload.size(); )
 	{
 		uint8_t fieldLen = payload[ i ];
-		if ( fieldLen == 0 )
-		{
-			break;
-		}
-
 		size_t fieldStart = i + 1;
 		size_t fieldEnd = fieldStart + fieldLen;
-		if ( fieldEnd > payload.size() )
+		size_t segmentEnd = i < advLength ? advLength : payload.size();
+		if ( fieldLen == 0 || fieldEnd > segmentEnd )
 		{
+			if ( i < advLength && advLength < payload.size() )
+			{
+				i = advLength;
+				continue;
+			}
 			break;
 		}
 
@@ -3796,11 +3814,10 @@ static void MaintainWiFiConnection()
 	}
 }
 
-// Stream raw packet data to web clients if the MAC matches the hot MAC
-void streamRawPacketData( const char* MAC, int rssi, const uint8_t* serviceData, uint8_t serviceDataSize, const uint8_t* manufacturerData, uint8_t manufacturerDataSize )
+static bool IsWatchedDevice( const char* MAC )
 {
 	if ( hotMACMutex == nullptr )
-		return;
+		return false;
 
 	xSemaphoreTake( hotMACMutex, portMAX_DELAY );
 	bool shouldStream = false;
@@ -3818,8 +3835,13 @@ void streamRawPacketData( const char* MAC, int rssi, const uint8_t* serviceData,
 		}
 	}
 	xSemaphoreGive( hotMACMutex );
+	return shouldStream;
+}
 
-	if ( !shouldStream )
+// Stream raw packet data to web clients if the MAC matches the hot MAC
+void streamRawPacketData( const char* MAC, int rssi, const uint8_t* serviceData, uint8_t serviceDataSize, const uint8_t* manufacturerData, uint8_t manufacturerDataSize, const char* stage, const BLEAdvertisedDevice* device )
+{
+	if ( !IsWatchedDevice( MAC ) )
 		return;
 
 	IncrementVolatileU32( DiagRawPacketsBuilt );
@@ -3833,7 +3855,7 @@ void streamRawPacketData( const char* MAC, int rssi, const uint8_t* serviceData,
 		RespBufAppendf( sharedRespBuf, ( int )sizeof( sharedRespBuf ), pos, rem, __VA_ARGS__ ); \
 	} while ( 0 )
 
-	RAW_APPEND( "{\"address\":\"%s\",\"rssi\":%d,\"serviceData\":[", MAC, rssi );
+	RAW_APPEND( "{\"address\":\"%s\",\"rssi\":%d,\"stage\":\"%s\",\"serviceData\":[", MAC, rssi, stage );
 
 	// Add service data bytes
 	for ( int i = 0; i < serviceDataSize; i++ )
@@ -3849,7 +3871,13 @@ void streamRawPacketData( const char* MAC, int rssi, const uint8_t* serviceData,
 		RAW_APPEND( "%s%u", i > 0 ? "," : "", ( unsigned )manufacturerData[ i ] );
 	}
 
-	RAW_APPEND( "]}" );
+	RAW_APPEND( "],\"advLength\":%u,\"payloadHex\":\"", ( unsigned )device->getAdvLength() );
+	const std::vector<uint8_t>& payload = device->getPayload();
+	for ( size_t i = 0; i < payload.size() && i < 64; i++ )
+	{
+		RAW_APPEND( "%02x", payload[ i ] );
+	}
+	RAW_APPEND( "\"}" );
 #undef RAW_APPEND
 
 	// Send to all connected SSE clients
@@ -3891,6 +3919,7 @@ void notifyCallback(
     size_t length,
     bool isNotify )
 {
+	if ( encryptedRelayActive && length > 0 && pData[ 0 ] == 0x0f ) return;
 	// Serial.print( "Notify callback for characteristic " );
 	// Serial.print( pBLERemoteCharacteristic->getUUID().toString().c_str() );
 	// Serial.print( " of data length " );
@@ -3905,6 +3934,116 @@ void notifyCallback(
 	BLENotifyLength = length;
 }
 
+static bool RelayWaitForReply()
+{
+	const uint32_t started = millis();
+	while ( BLENotifyLength == 0 && ( uint32_t )( millis() - started ) < 5000 ) delay( 10 );
+	return BLENotifyLength > 0;
+}
+
+static void ProcessEncryptedRelay()
+{
+	char address[ 18 ];
+	uint8_t frame[ 32 ];
+	size_t frameLength = 0;
+	xSemaphoreTake( encryptedRelayMutex, portMAX_DELAY );
+	if ( strcmp( encryptedRelay.state, "queued" ) != 0 )
+	{
+		xSemaphoreGive( encryptedRelayMutex );
+		return;
+	}
+	strlcpy( address, encryptedRelay.address, sizeof( address ) );
+	memcpy( frame, encryptedRelay.frame, encryptedRelay.frameLength );
+	frameLength = encryptedRelay.frameLength;
+	strlcpy( encryptedRelay.state, "connecting", sizeof( encryptedRelay.state ) );
+	encryptedRelayActive = true;
+	xSemaphoreGive( encryptedRelayMutex );
+
+	BLECommandConnectInProgress = true;
+	BLEScan* scan = BLEDevice::getScan();
+	scan->stop();
+	for ( int i = 0; i < 25 && scan->isScanning(); i++ ) delay( 20 );
+	NimBLEClient* client = NimBLEDevice::createClient();
+	const char* outcome = "error-client";
+	if ( client )
+	{
+		client->setConnectTimeout( 12000 );
+		client->setConnectionParams( 24, 48, 0, 600, 48, 48 );
+		NimBLEAddress target;
+		outcome = "error-connect";
+		if ( ParseMacAddressToNimble( address, BLE_Devices.GetDeviceAddressType( address ), target ) &&
+		     client->connect( target, true, false, false ) )
+		{
+			BLERemoteService* service = client->getService( serviceUUID );
+			BLERemoteCharacteristic* write = service ? service->getCharacteristic( charUUID ) : nullptr;
+			BLERemoteCharacteristic* notify = service ? service->getCharacteristic( notifyUUID ) : nullptr;
+			outcome = "error-service";
+			if ( write && notify && notify->subscribe( true, notifyCallback ) )
+			{
+				BLENotifyLength = 0;
+				outcome = "error-session-write";
+				if ( write->writeValue( frame, frameLength, false ) )
+				{
+					outcome = "error-session-timeout";
+					if ( RelayWaitForReply() )
+					{
+						xSemaphoreTake( encryptedRelayMutex, portMAX_DELAY );
+						encryptedRelay.replyLength = BLENotifyLength;
+						memcpy( encryptedRelay.reply, BLENotifyData, encryptedRelay.replyLength );
+						strlcpy( encryptedRelay.state, "session_ready", sizeof( encryptedRelay.state ) );
+						encryptedRelay.updatedAt = millis();
+						xSemaphoreGive( encryptedRelayMutex );
+						const uint32_t started = millis();
+						bool commandReceived = false;
+						while ( ( uint32_t )( millis() - started ) < 15000 )
+						{
+							xSemaphoreTake( encryptedRelayMutex, portMAX_DELAY );
+							if ( strcmp( encryptedRelay.state, "command_pending" ) == 0 )
+							{
+								frameLength = encryptedRelay.frameLength;
+								memcpy( frame, encryptedRelay.frame, frameLength );
+								commandReceived = true;
+								strlcpy( encryptedRelay.state, "writing", sizeof( encryptedRelay.state ) );
+							}
+							xSemaphoreGive( encryptedRelayMutex );
+							if ( commandReceived ) break;
+							delay( 10 );
+						}
+						outcome = "error-command-timeout";
+						if ( commandReceived )
+						{
+							BLENotifyLength = 0;
+							outcome = "error-command-write";
+							if ( write->writeValue( frame, frameLength, false ) )
+							{
+								outcome = "error-reply-timeout";
+								if ( RelayWaitForReply() )
+								{
+									xSemaphoreTake( encryptedRelayMutex, portMAX_DELAY );
+									encryptedRelay.replyLength = BLENotifyLength;
+									memcpy( encryptedRelay.reply, BLENotifyData, encryptedRelay.replyLength );
+									xSemaphoreGive( encryptedRelayMutex );
+									outcome = "complete";
+								}
+							}
+						}
+					}
+				}
+				notify->unsubscribe();
+			}
+			client->disconnect();
+		}
+		NimBLEDevice::deleteClient( client );
+	}
+	xSemaphoreTake( encryptedRelayMutex, portMAX_DELAY );
+	encryptedRelayActive = false;
+	strlcpy( encryptedRelay.state, outcome, sizeof( encryptedRelay.state ) );
+	encryptedRelay.updatedAt = millis();
+	xSemaphoreGive( encryptedRelayMutex );
+	BLECommandConnectInProgress = false;
+	StartBleScanTracked( scan, true );
+}
+
 static constexpr uint32_t scanTime = 30 * 1000; // 30 seconds scan time.
 
 /**
@@ -3912,6 +4051,19 @@ static constexpr uint32_t scanTime = 30 * 1000; // 30 seconds scan time.
 */
 class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 {
+	void onDiscovered( const BLEAdvertisedDevice* advertisedDevice ) override
+	{
+		char address[ 18 ];
+		FormatBleAddress( advertisedDevice->getAddress(), address, sizeof( address ) );
+		if ( !IsWatchedDevice( address ) ) return;
+		const uint8_t* service = nullptr;
+		const uint8_t* manufacturer = nullptr;
+		uint8_t serviceLen = 0;
+		uint8_t manufacturerLen = 0;
+		ExtractSwitchBotAdvData( advertisedDevice, &service, &serviceLen, &manufacturer, &manufacturerLen );
+		streamRawPacketData( address, advertisedDevice->getRSSI(), service, serviceLen, manufacturer, manufacturerLen, "discovered", advertisedDevice );
+	}
+
 	/**
 	    Called for each advertising BLE server.
 	*/
@@ -3932,8 +4084,10 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 		const uint8_t* manufacturerDataBuf = nullptr;
 		uint8_t manufacturerDataLen = 0;
 
-		if ( !ExtractSwitchBotAdvData( advertisedDevice, &serviceDataBuf, &serviceDataLen,
-		                              &manufacturerDataBuf, &manufacturerDataLen ) )
+		bool hasServiceData = ExtractSwitchBotAdvData( advertisedDevice, &serviceDataBuf, &serviceDataLen,
+		                                               &manufacturerDataBuf, &manufacturerDataLen );
+		streamRawPacketData( deviceAddress, rssi, serviceDataBuf, serviceDataLen, manufacturerDataBuf, manufacturerDataLen, "result", advertisedDevice );
+		if ( !hasServiceData )
 		{
 			// MAC-based missing tracking for known devices, even when service-data parsing fails.
 			if ( knownDevice )
@@ -3958,10 +4112,6 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 		bool dataUpdated = false;
 		bool failedValidation = false;
 		bool unknownType = false;
-
-		// Always stream raw packet data if this device matches the hot MAC,
-		// regardless of whether AddDevice succeeds or fails validation
-		streamRawPacketData( deviceAddress, rssi, serviceDataBuf, serviceDataLen, manufacturerDataBuf, manufacturerDataLen );
 
 		bool addAccepted = BLE_Devices.AddDevice( deviceAddress, rssi, address.getType(), ( uint8_t* )serviceDataBuf, serviceDataLen, ( uint8_t* )manufacturerDataBuf, manufacturerDataLen, &dataUpdated, &failedValidation, &unknownType );
 		bool recognizedDevice = knownDevice || ( BLE_Devices.FindDevice( deviceAddress ) >= 0 );
@@ -4050,6 +4200,12 @@ void setup()
 	{
 		Serial.println( "Failed to create hotMAC mutex" );
 	}
+	encryptedRelayMutex = xSemaphoreCreateMutex();
+	if ( encryptedRelayMutex == nullptr )
+	{
+		Serial.println( "Failed to create encrypted relay mutex; restarting" );
+		ESP.restart();
+	}
 
 	WiFi.persistent( true );
 	WiFi.setAutoReconnect( true );
@@ -4097,10 +4253,29 @@ void setup()
 		digitalWrite( led, 0 );
 	} );
 
+	server.on( "/api/v1/relay/status", HTTP_GET, []( AsyncWebServerRequest* request ) {
+		if ( !request->hasArg( "id" ) ) { request->send( 400, "text/plain", "Missing id" ); return; }
+		const String id = request->arg( "id" );
+		char json[ 320 ];
+		xSemaphoreTake( encryptedRelayMutex, portMAX_DELAY );
+		if ( id != encryptedRelay.id )
+		{
+			xSemaphoreGive( encryptedRelayMutex );
+			request->send( 404, "text/plain", "Unknown relay" );
+			return;
+		}
+		int pos = snprintf( json, sizeof( json ), "{\"state\":\"%s\",\"data\":[", encryptedRelay.state );
+		for ( size_t i = 0; i < encryptedRelay.replyLength; i++ )
+			pos += snprintf( json + pos, sizeof( json ) - pos, "%s%u", i ? "," : "", encryptedRelay.reply[ i ] );
+		snprintf( json + pos, sizeof( json ) - pos, "]}" );
+		xSemaphoreGive( encryptedRelayMutex );
+		request->send( 200, "application/json", json );
+	} );
+
 	sendBroadcast = millis();
 	nextStatsSample = millis();
 	server.onNotFound( []( AsyncWebServerRequest* request ) {
-		if ( ( request->url() == "/api/v1/callback/add" ) || ( request->url() == "/api/v1/callback/remove" ) || ( request->url() == "/api/v1/device/write" ) )
+		if ( ( request->url() == "/api/v1/callback/add" ) || ( request->url() == "/api/v1/callback/remove" ) || ( request->url() == "/api/v1/device/write" ) || ( request->url() == "/api/v1/relay" ) )
 			return; // response object already created by onRequestBody
 
 		char clientIP[ 64 ];
@@ -4120,7 +4295,8 @@ void setup()
 		    const char* requestUrl = request->url().c_str();
 		    if ( ( strcmp( requestUrl, "/api/v1/callback/add" ) != 0 ) &&
 		         ( strcmp( requestUrl, "/api/v1/callback/remove" ) != 0 ) &&
-		         ( strcmp( requestUrl, "/api/v1/device/write" ) != 0 ) )
+		         ( strcmp( requestUrl, "/api/v1/device/write" ) != 0 ) &&
+		         ( strcmp( requestUrl, "/api/v1/relay" ) != 0 ) )
 		    {
 			    // Leave unrelated POST routes (e.g. OTA /ota multipart upload)
 			    // to their dedicated handlers.
@@ -4187,7 +4363,73 @@ void setup()
 		    const uint8_t* payloadData = ( const uint8_t* )body->data;
 		    size_t payloadLen = body->len;
 
-		    if ( strcmp( requestUrl, "/api/v1/callback/add" ) == 0 )
+		    if ( strcmp( requestUrl, "/api/v1/relay" ) == 0 )
+		    {
+			    char id[ 33 ] = {};
+			    char address[ 18 ] = {};
+			    char action[ 12 ] = {};
+			    uint8_t frame[ 32 ] = {};
+			    uint8_t frameLength = 0;
+			    bool valid = TryGetJsonStringFieldIntoBuf( payloadData, payloadLen, "id", id, sizeof( id ) ) &&
+			                 TryGetJsonStringFieldIntoBuf( payloadData, payloadLen, "action", action, sizeof( action ) ) &&
+			                 strlen( id ) == 32 && strspn( id, "0123456789abcdef" ) == 32;
+			    if ( valid && strcmp( action, "start" ) == 0 )
+			    {
+				    valid = TryGetJsonStringFieldIntoBuf( payloadData, payloadLen, "address", address, sizeof( address ) ) &&
+				             TryParseJsonByteArrayField( payloadData, payloadLen, "data", frame, sizeof( frame ), frameLength ) &&
+				             strlen( address ) == 17 && frameLength == 8 &&
+				             memcmp( frame, "\x57\x00\x00\x00\x0f\x21\x03", 7 ) == 0;
+			    }
+			    else if ( valid && strcmp( action, "command" ) == 0 )
+			    {
+				    valid = TryParseJsonByteArrayField( payloadData, payloadLen, "data", frame, sizeof( frame ), frameLength ) &&
+				             frameLength >= 5 && frame[ 0 ] == 0x57;
+			    }
+			    else if ( valid && strcmp( action, "close" ) == 0 ) {}
+			    else valid = false;
+			    int code = 400;
+			    if ( valid )
+			    {
+				    xSemaphoreTake( encryptedRelayMutex, portMAX_DELAY );
+				    const bool expired = !encryptedRelayActive && encryptedRelay.updatedAt &&
+				                         ( uint32_t )( millis() - encryptedRelay.updatedAt ) > 30000;
+				    if ( expired ) memset( &encryptedRelay, 0, sizeof( encryptedRelay ) );
+				    if ( strcmp( action, "start" ) == 0 )
+				    {
+					    if ( encryptedRelay.state[ 0 ] != '\0' ) code = 409;
+					    else if ( BLE_Devices.FindDevice( address ) < 0 ) code = 404;
+					    else
+					    {
+						    strlcpy( encryptedRelay.id, id, sizeof( encryptedRelay.id ) );
+						    strlcpy( encryptedRelay.address, address, sizeof( encryptedRelay.address ) );
+						    memcpy( encryptedRelay.frame, frame, frameLength );
+						    encryptedRelay.frameLength = frameLength;
+						    strlcpy( encryptedRelay.state, "queued", sizeof( encryptedRelay.state ) );
+						    encryptedRelay.updatedAt = millis();
+						    code = 200;
+					    }
+				    }
+				    else if ( strcmp( encryptedRelay.id, id ) != 0 ) code = 409;
+				    else if ( strcmp( action, "close" ) == 0 )
+				    {
+					    if ( encryptedRelayActive ) code = 409;
+					    else { memset( &encryptedRelay, 0, sizeof( encryptedRelay ) ); code = 200; }
+				    }
+				    else if ( strcmp( encryptedRelay.state, "session_ready" ) != 0 ) code = 409;
+				    else
+				    {
+					    memcpy( encryptedRelay.frame, frame, frameLength );
+					    encryptedRelay.frameLength = frameLength;
+					    encryptedRelay.replyLength = 0;
+					    strlcpy( encryptedRelay.state, "command_pending", sizeof( encryptedRelay.state ) );
+					    encryptedRelay.updatedAt = millis();
+					    code = 200;
+				    }
+				    xSemaphoreGive( encryptedRelayMutex );
+			    }
+			    request->send( code, "text/plain", code == 200 ? "OK" : "Encrypted relay request rejected" );
+		    }
+		    else if ( strcmp( requestUrl, "/api/v1/callback/add" ) == 0 )
 		    {
 			    Serial.println( "Received request for /api/v1/callback/add" );
 			    char uri[ 512 ];
@@ -5163,6 +5405,7 @@ void loop()
 
 		if ( millis() >= BLESending )
 		{
+			ProcessEncryptedRelay();
 			// Check if there is a BLE command to send
 			BLE_COMMAND BLECommand;
 			if ( BLECommandQ.Pop( &BLECommand ) )

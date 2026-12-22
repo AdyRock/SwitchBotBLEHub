@@ -35,7 +35,7 @@ struct BLE_DEVICE
 	char MAC[ 18 ];
 	int rssi;
 	uint32_t LastRssiUpdateMs;
-	uint8_t Data[ 21 ];
+	uint8_t Data[ 32 ];
 	uint8_t DataSize;
 	bool Changed;
 	uint8_t addrType; // BLE address type (e.g. BLE_ADDR_RANDOM=1, BLE_ADDR_PUBLIC=0)

@@ -10,6 +10,8 @@ If two hubs are within range of one BLE device then Homey choses the on that has
 
 When adding devices to Homey, the hub provides a list of BLE devices that it has detected so that you can add devices that are not normally within range of Homey.
 
+Curtain 4 and Lock, Lock Pro, Lock Ultra, Lock Ultra Max and Lock Vision Pro advertisements are supported by the updated Homey app. The encrypted relay keeps the BLE connection open while Homey creates encrypted commands and verifies GCM responses. SwitchBot account tokens and communication keys remain on Homey; they are not sent to or stored on the ESP32. The relay uses the existing unauthenticated HTTP interface, so use it only on a trusted LAN: other LAN devices can observe or interfere with relay traffic. Update both the ESP32 firmware and Homey app. Hardware testing is required for each device model.
+
 The hub constantly scans the BLE frequencies to provide continuous status updates of the BLE devicess and posts any changes back to Homey.
 
 The 2 boards that I have tested are from Amazon:
@@ -112,3 +114,14 @@ Open a browser on a computer connected to the same network as the board. Navigat
 
 Select the Firmware option and then choose the SwitchBotBLEHub.ino.bin file you downloaded.
 The file download should start straight away.
+
+## BLE parser tests
+
+With a C++17 compiler installed, run these commands from the sketch directory:
+
+```powershell
+g++ -std=c++17 -I tests BLE_Device.cpp tests\ble_device_test.cpp -o ble_device_test.exe
+.\ble_device_test.exe
+```
+
+These host-side tests do not require an ESP32.
