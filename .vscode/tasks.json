@@ -1,0 +1,49 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Arduino: Export standard ESP32 firmware binary",
+            "type": "process",
+            "command": "${env:APPDATA}\\Code\\User\\globalStorage\\hitech-corporation.vs-arduino\\arduino-cli.exe",
+            "args": [
+                "compile",
+                "--fqbn",
+                "esp32:esp32:esp32:PSRAM=disabled,PartitionScheme=no_fs,CPUFreq=240,FlashMode=qio,FlashFreq=80,FlashSize=4M,UploadSpeed=921600,DebugLevel=none",
+                "--build-path",
+                "${workspaceFolder}\\build\\esp32.esp32.esp32",
+                "${workspaceFolder}"
+            ],
+            "problemMatcher": [],
+            "detail": "Build and export SwitchBotBLEHub.ino.bin for standard ESP32 OTA"
+        },
+        {
+            "label": "Arduino: Export ESP32-S3 firmware binary",
+            "type": "process",
+            "command": "${env:APPDATA}\\Code\\User\\globalStorage\\hitech-corporation.vs-arduino\\arduino-cli.exe",
+            "args": [
+                "compile",
+                "--fqbn",
+                "esp32:esp32:esp32s3:UploadSpeed=921600,USBMode=hwcdc,CDCOnBoot=cdc,MSCOnBoot=default,DFUOnBoot=default,UploadMode=default,CPUFreq=240,FlashMode=qio,FlashSize=4M,PartitionScheme=min_spiffs,DebugLevel=none,PSRAM=disabled,LoopCore=1,EventsCore=1,EraseFlash=none,JTAGAdapter=default,ZigbeeMode=default",
+                "--build-path",
+                "${workspaceFolder}\\build\\esp32.esp32.esp32s3",
+                "${workspaceFolder}"
+            ],
+            "problemMatcher": [],
+            "detail": "Build and export SwitchBotBLEHub.ino.bin for ESP32-S3 OTA"
+        },
+        {
+            "label": "Arduino: Export firmware binary",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "Arduino: Export standard ESP32 firmware binary",
+                "Arduino: Export ESP32-S3 firmware binary"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": [],
+            "detail": "Build and export standard ESP32 and ESP32-S3 firmware binaries for OTA"
+        }
+    ]
+}

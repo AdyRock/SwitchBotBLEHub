@@ -1,5 +1,6 @@
 env.json
-.vscode/
+.vscode/*
+!.vscode/tasks.json
 .vs/
 secrets.h
 
