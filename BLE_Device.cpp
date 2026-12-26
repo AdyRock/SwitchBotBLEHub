@@ -511,7 +511,7 @@ int BLE_Device::FindDevice( const char* MAC )
 bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t* BLEData,
                             uint8_t BLEDataSize, uint8_t* ManufactureData,
                             uint8_t ManufactureDataSize, bool* dataUpdated,
-                            bool* failedValidation, bool* unknownType )
+                            bool* failedValidation, bool* unknownType, uint16_t serviceUuid )
 {
 	if ( dataUpdated != nullptr )
 	{
@@ -524,6 +524,28 @@ bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t
 	if ( unknownType != nullptr )
 	{
 		*unknownType = false;
+	}
+
+	uint8_t normalizedUltraMax[ 7 ] = { 0, 0, 0, 0, 0x11, 0x9f, 0xb8 };
+	if ( serviceUuid == 0xfd3d && BLEData != nullptr && BLEDataSize >= 4 &&
+	     ( ( BLEData[ 0 ] & 0x7f ) == 0 || ( BLEData[ 0 ] & 0x7f ) == 1 ) )
+	{
+		const bool knownFixedId = BLEDataSize >= 7 &&
+			( MatchesLongId( BLEData + 4, CURTAIN4_LONG_ID ) ||
+			  IsExtendedLock( BLEData + 4 ) ||
+			  MatchesLongId( BLEData + 4, PRESENCE2_DATA_LONG_ID1 ) ||
+			  MatchesLongId( BLEData + 4, PRESENCE2_DATA_LONG_ID2 ) );
+		for ( uint8_t trailing = 0; !knownFixedId && trailing <= 1 && BLEDataSize >= 4 + trailing; trailing++ )
+		{
+			const uint8_t* product = BLEData + BLEDataSize - 4 - trailing;
+			if ( ( product[ 0 ] == 0 || product[ 0 ] == 1 ) &&
+			     MatchesLongId( product + 1, LOCK_ULTRA_MAX_LONG_ID ) )
+			{
+				BLEData = normalizedUltraMax;
+				BLEDataSize = sizeof( normalizedUltraMax );
+				break;
+			}
+		}
 	}
 
 	if ( BLEData == nullptr || BLEDataSize == 0 ||

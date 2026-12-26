@@ -12,6 +12,8 @@ When adding devices to Homey, the hub provides a list of BLE devices that it has
 
 Curtain 4 and Lock, Lock Pro, Lock Ultra, Lock Ultra Max and Lock Vision Pro advertisements are supported by the updated Homey app. The encrypted relay keeps the BLE connection open while Homey creates encrypted commands and verifies GCM responses. SwitchBot account tokens and communication keys remain on Homey; they are not sent to or stored on the ESP32. The relay uses the existing unauthenticated HTTP interface, so use it only on a trusted LAN: other LAN devices can observe or interfere with relay traffic. Update both the ESP32 firmware and Homey app. Hardware testing is required for each device model.
 
+Lock Ultra Max discovery also recognizes FD3D product IDs at the end of service data, with or without one trailing byte. These additional layouts have been tested with synthetic advertisements and still require hardware verification.
+
 The hub constantly scans the BLE frequencies to provide continuous status updates of the BLE devicess and posts any changes back to Homey.
 
 The 2 boards that I have tested are from Amazon:
@@ -125,3 +127,9 @@ g++ -std=c++17 -I tests BLE_Device.cpp tests\ble_device_test.cpp -o ble_device_t
 ```
 
 These host-side tests do not require an ESP32.
+
+## Changelog
+
+### 2.19
+
+- Improved Lock Ultra Max discovery for additional FD3D advertisement layouts. Hardware verification is still required.

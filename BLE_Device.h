@@ -198,7 +198,8 @@ class BLE_Device
 	bool AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t* BLEData,
 					uint8_t BLEDataSize, uint8_t* ManufactureData,
 					uint8_t ManufactureDataSize, bool* dataUpdated = nullptr,
-					bool* failedValidation = nullptr, bool* unknownType = nullptr );
+					bool* failedValidation = nullptr, bool* unknownType = nullptr,
+					uint16_t serviceUuid = 0 );
 	uint8_t GetDeviceAddressType( const char* MAC );
 	bool UpdateDevice( uint8_t Index, int rssi, uint8_t* BLEData,
 					   uint8_t BLEDataSize, uint8_t* ManufactureData,

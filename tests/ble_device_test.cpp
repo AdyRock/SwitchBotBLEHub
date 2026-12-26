@@ -196,6 +196,60 @@ int main()
 		checkJson( devices, "\"model\":\"LockUltraMax\",\"modelName\":\"WoLockUltraMax\"" );
 		checkJson( devices, "\"battery\":61,\"calibration\":true,\"lockStatus\":6" );
 	}
+	for ( uint8_t mode : { uint8_t( 0 ), uint8_t( 1 ) } )
+	{
+		for ( uint8_t productMode : { uint8_t( 0 ), uint8_t( 1 ) } )
+		{
+			for ( uint8_t trailing : { uint8_t( 0 ), uint8_t( 1 ) } )
+			{
+				BLE_Device devices;
+				uint8_t data[] = { mode, 0, productMode, 0x11, 0x9f, 0xb8, 0x42 };
+				uint8_t manufacturer[] = { 0x69, 0x09, 1, 2, 3, 4, 5, 6, 1, 0x88, 0x10, 82, 0, 0 };
+				const uint8_t length = 6 + trailing;
+				assert( !devices.AddDevice( mac, -50, 1, data, length, manufacturer, sizeof( manufacturer ), nullptr, nullptr, nullptr, 0x0d00 ) );
+				assert( !devices.AddDevice( mac, -50, 1, data, length, nullptr, 0, nullptr, nullptr, nullptr, 0xfd3d ) );
+				assert( !devices.AddDevice( mac, -50, 1, data, length, manufacturer, 13, nullptr, nullptr, nullptr, 0xfd3d ) );
+				manufacturer[ 0 ] = 0;
+				assert( !devices.AddDevice( mac, -50, 1, data, length, manufacturer, sizeof( manufacturer ), nullptr, nullptr, nullptr, 0xfd3d ) );
+				manufacturer[ 0 ] = 0x69;
+				bool updated = false;
+				assert( devices.AddDevice( mac, -50, 1, data, length, manufacturer, sizeof( manufacturer ), &updated, nullptr, nullptr, 0xfd3d ) );
+				assert( updated );
+				checkJson( devices, "\"model\":\"LockUltraMax\",\"modelName\":\"WoLockUltraMax\"" );
+				checkJson( devices, "\"battery\":82,\"calibration\":true,\"lockStatus\":1" );
+				assert( devices.AddDevice( mac, -50, 1, data, length, manufacturer, sizeof( manufacturer ), &updated, nullptr, nullptr, 0xfd3d ) );
+				assert( !updated );
+				uint8_t fixedData[] = { 0, 0x80, 82, 0, 0x11, 0x9f, 0xb8 };
+				assert( devices.AddDevice( mac, -50, 1, fixedData, sizeof( fixedData ), manufacturer, sizeof( manufacturer ), &updated, nullptr, nullptr, 0xfd3d ) );
+				assert( !updated );
+				manufacturer[ 9 ] = 0x80;
+				assert( devices.AddDevice( mac, -50, 1, data, length, manufacturer, sizeof( manufacturer ), &updated, nullptr, nullptr, 0xfd3d ) );
+				assert( updated );
+				checkJson( devices, "\"lockStatus\":0" );
+			}
+		}
+	}
+	{
+		BLE_Device devices;
+		uint8_t data[] = { 0, 0, 0, 0x11, 0x9f, 0xb8, 0x42, 0x43 };
+		uint8_t manufacturer[] = { 0x69, 0x09, 1, 2, 3, 4, 5, 6, 1, 0x88, 0x10, 82, 0, 0 };
+		assert( !devices.AddDevice( mac, -50, 1, data, sizeof( data ), manufacturer, sizeof( manufacturer ), nullptr, nullptr, nullptr, 0xfd3d ) );
+	}
+	{
+		BLE_Device devices;
+		uint8_t data[] = { 1, 0x11, 0x9f, 0xb8, 0x42 };
+		uint8_t manufacturer[] = { 0x69, 0x09, 1, 2, 3, 4, 5, 6, 1, 0x88, 0x10, 82, 0, 0 };
+		assert( devices.AddDevice( mac, -50, 1, data, 4, manufacturer, sizeof( manufacturer ), nullptr, nullptr, nullptr, 0xfd3d ) );
+		assert( devices.AddDevice( mac, -50, 1, data, sizeof( data ), manufacturer, sizeof( manufacturer ), nullptr, nullptr, nullptr, 0xfd3d ) );
+		checkJson( devices, "\"model\":\"LockUltraMax\",\"modelName\":\"WoLockUltraMax\"" );
+	}
+	{
+		BLE_Device devices;
+		uint8_t data[] = { 0, 0, 0, 0, 0x11, 0x69, 0x09, 0x42, 0, 0x11, 0x9f, 0xb8 };
+		uint8_t manufacturer[] = { 0x69, 0x09, 1, 2, 3, 4, 5, 6, 1, 0x88, 0x10, 82, 0, 0 };
+		assert( devices.AddDevice( mac, -50, 1, data, sizeof( data ), manufacturer, sizeof( manufacturer ), nullptr, nullptr, nullptr, 0xfd3d ) );
+		checkJson( devices, "\"model\":\"LockVisionPro\",\"modelName\":\"WoLockVisionPro\"" );
+	}
 	{
 		BLE_Device devices;
 		uint8_t data[] = { 0, 0x20, 0x47, 0, 0x10, 0xc8, 0xe0 };

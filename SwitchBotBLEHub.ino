@@ -34,7 +34,7 @@
 #include <esp_heap_caps.h>
 #include <esp_task_wdt.h>
 
-const char* version = "Hello! SwitchBot BLE Hub V2.18";
+const char* version = "Hello! SwitchBot BLE Hub V2.19";
 
 struct POST_BODY_BUFFER
 {
@@ -583,7 +583,7 @@ static const char HOME_HTML[] PROGMEM = R"HTMLEOF(
     <div class="wrap">
       <div class="card">
         <h1>SwitchBot BLE Hub</h1>
-        <p class="ver">Version 2.17</p>
+        <p class="ver">Version 2.19</p>
         <div class="links">
           <a class="btn" href="/update">Update firmware</a>
 					<a class="btn" href="/api/v1/stats/page">View runtime stats</a>
@@ -3185,7 +3185,8 @@ static bool ExtractSwitchBotAdvData( const BLEAdvertisedDevice* advertisedDevice
 	                                 const uint8_t** serviceData,
 	                                 uint8_t* serviceDataLen,
 	                                 const uint8_t** manufacturerData,
-	                                 uint8_t* manufacturerDataLen )
+	                                 uint8_t* manufacturerDataLen,
+	                                 uint16_t* serviceUuid )
 {
 	if ( advertisedDevice == nullptr || serviceData == nullptr || serviceDataLen == nullptr ||
 	     manufacturerData == nullptr || manufacturerDataLen == nullptr )
@@ -3197,6 +3198,7 @@ static bool ExtractSwitchBotAdvData( const BLEAdvertisedDevice* advertisedDevice
 	*serviceDataLen = 0;
 	*manufacturerData = nullptr;
 	*manufacturerDataLen = 0;
+	if ( serviceUuid != nullptr ) *serviceUuid = 0;
 
 	const std::vector<uint8_t>& payload = advertisedDevice->getPayload();
 	size_t advLength = advertisedDevice->getAdvLength();
@@ -3228,6 +3230,7 @@ static bool ExtractSwitchBotAdvData( const BLEAdvertisedDevice* advertisedDevice
 			{
 				*serviceData = value + 2;
 				*serviceDataLen = ( uint8_t )( valueLen - 2 );
+				if ( serviceUuid != nullptr ) *serviceUuid = uuid16;
 			}
 		}
 		else if ( type == BLE_HS_ADV_TYPE_MFG_DATA )
@@ -4060,7 +4063,7 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 		const uint8_t* manufacturer = nullptr;
 		uint8_t serviceLen = 0;
 		uint8_t manufacturerLen = 0;
-		ExtractSwitchBotAdvData( advertisedDevice, &service, &serviceLen, &manufacturer, &manufacturerLen );
+		ExtractSwitchBotAdvData( advertisedDevice, &service, &serviceLen, &manufacturer, &manufacturerLen, nullptr );
 		streamRawPacketData( address, advertisedDevice->getRSSI(), service, serviceLen, manufacturer, manufacturerLen, "discovered", advertisedDevice );
 	}
 
@@ -4083,9 +4086,10 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 		uint8_t serviceDataLen = 0;
 		const uint8_t* manufacturerDataBuf = nullptr;
 		uint8_t manufacturerDataLen = 0;
+		uint16_t serviceUuid = 0;
 
 		bool hasServiceData = ExtractSwitchBotAdvData( advertisedDevice, &serviceDataBuf, &serviceDataLen,
-		                                               &manufacturerDataBuf, &manufacturerDataLen );
+		                                               &manufacturerDataBuf, &manufacturerDataLen, &serviceUuid );
 		streamRawPacketData( deviceAddress, rssi, serviceDataBuf, serviceDataLen, manufacturerDataBuf, manufacturerDataLen, "result", advertisedDevice );
 		if ( !hasServiceData )
 		{
@@ -4113,7 +4117,7 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks
 		bool failedValidation = false;
 		bool unknownType = false;
 
-		bool addAccepted = BLE_Devices.AddDevice( deviceAddress, rssi, address.getType(), ( uint8_t* )serviceDataBuf, serviceDataLen, ( uint8_t* )manufacturerDataBuf, manufacturerDataLen, &dataUpdated, &failedValidation, &unknownType );
+		bool addAccepted = BLE_Devices.AddDevice( deviceAddress, rssi, address.getType(), ( uint8_t* )serviceDataBuf, serviceDataLen, ( uint8_t* )manufacturerDataBuf, manufacturerDataLen, &dataUpdated, &failedValidation, &unknownType, serviceUuid );
 		bool recognizedDevice = knownDevice || ( BLE_Devices.FindDevice( deviceAddress ) >= 0 );
 		if ( recognizedDevice )
 		{
