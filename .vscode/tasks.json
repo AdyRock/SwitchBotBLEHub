@@ -10,6 +10,8 @@
                 "--fqbn",
                 "esp32:esp32:esp32:PSRAM=disabled,PartitionScheme=no_fs,CPUFreq=240,FlashMode=qio,FlashFreq=80,FlashSize=4M,UploadSpeed=921600,DebugLevel=none",
                 "--build-path",
+                "${env:LOCALAPPDATA}\\SwitchBotBLEHub\\build\\esp32.esp32.esp32",
+                "--output-dir",
                 "${workspaceFolder}\\build\\esp32.esp32.esp32",
                 "${workspaceFolder}"
             ],
@@ -25,6 +27,8 @@
                 "--fqbn",
                 "esp32:esp32:esp32s3:UploadSpeed=921600,USBMode=hwcdc,CDCOnBoot=cdc,MSCOnBoot=default,DFUOnBoot=default,UploadMode=default,CPUFreq=240,FlashMode=qio,FlashSize=4M,PartitionScheme=min_spiffs,DebugLevel=none,PSRAM=disabled,LoopCore=1,EventsCore=1,EraseFlash=none,JTAGAdapter=default,ZigbeeMode=default",
                 "--build-path",
+                "${env:LOCALAPPDATA}\\SwitchBotBLEHub\\build\\esp32.esp32.esp32s3",
+                "--output-dir",
                 "${workspaceFolder}\\build\\esp32.esp32.esp32s3",
                 "${workspaceFolder}"
             ],

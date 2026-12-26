@@ -62,14 +62,13 @@ Learn more: <https://www.amazon.co.uk/dp/B08DR5T897/ref=cm_sw_em_r_mt_dp_1JMZDAY
 
 9. Build and download the code to the board.
 
-
 ## Installation Method 2 via the Flash downloader
 
-# Note: there are now two binaries, one for the ESP32 and the other is for the ESP32-S3
+**Note:** there are now two binaries, one for the ESP32 and the other is for the ESP32-S3
 
 1. Download the SwitchBotBLEHub.ino.merged.bin file from the build/esp32.esp32.esp32 folder or the esp32.esp32.esp32s3 folder
 
-2. Download the Flash Downloads Tool from https://www.espressif.com/en/support/download/other-tools
+2. Download the Flash Downloads Tool from <https://www.espressif.com/en/support/download/other-tools>
 
 3. Connect the board to  you computer via USB
 
@@ -108,16 +107,18 @@ Once the board is up and running, take it to a location that is withing range of
 
 ## Updating the firmware OTA
 
-The board also supports Over The Air updates so future updates can be sent directly to the board. 
+The board also supports Over The Air updates so future updates can be sent directly to the board.
 
-Download the SwitchBotBLEHub.ino.bin file from https://github.com/AdyRock/SwitchBotBLEHub/tree/master/build/esp32.esp32.esp32 or https://github.com/AdyRock/SwitchBotBLEHub/tree/master/build/esp32.esp32.esp32s3
+On Windows, the VS Code firmware export tasks store intermediate build files under `%LOCALAPPDATA%\SwitchBotBLEHub\build` to avoid OneDrive sync errors. The exported firmware remains in the `build` folders.
+
+Download the SwitchBotBLEHub.ino.bin file from <https://github.com/AdyRock/SwitchBotBLEHub/tree/master/build/esp32.esp32.esp32> or <https://github.com/AdyRock/SwitchBotBLEHub/tree/master/build/esp32.esp32.esp32s3>
 
 Open a browser on a computer connected to the same network as the board. Navigate to http://board_ip_address/update
 
 Select the Firmware option and then choose the SwitchBotBLEHub.ino.bin file you downloaded.
 The file download should start straight away.
 
-## BLE parser tests
+## Host-side unit tests
 
 With a C++17 compiler installed, run these commands from the sketch directory:
 
@@ -126,10 +127,10 @@ g++ -std=c++17 -I tests BLE_Device.cpp tests\ble_device_test.cpp -o ble_device_t
 .\ble_device_test.exe
 ```
 
-These host-side tests do not require an ESP32.
+These tests cover BLE parsing, changed-device reporting, callback expiry, and the command queue. They do not require an ESP32.
 
 ## Changelog
 
 ### 2.19
 
-- Improved Lock Ultra Max discovery for additional FD3D advertisement layouts. Hardware verification is still required.
+* Improved Lock Ultra Max discovery for additional FD3D advertisement layouts. Hardware verification is still required.

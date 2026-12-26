@@ -15,6 +15,102 @@ static void checkJson( BLE_Device& devices, const char* expected )
 	assert( strstr( json, expected ) != nullptr );
 }
 
+static void testChangedDevices()
+{
+	BLE_Device devices;
+	uint8_t data[] = { 'H', 0, 80 };
+	char json[ 1024 ];
+	char hub[] = "AA:BB:CC:DD:EE:FF";
+	bool updated = false;
+
+	assert( devices.AddDevice( "11:22:33:44:55:66", -50, 0, data, sizeof( data ), nullptr, 0, &updated ) );
+	assert( updated && devices.HasChanged() );
+	assert( devices.AllToJson( json, sizeof( json ), true, hub ) > 0 );
+	assert( strstr( json, "11:22:33:44:55:66" ) != nullptr );
+	assert( !devices.HasChanged() );
+	assert( devices.AllToJson( json, sizeof( json ), true, hub ) == 0 );
+	assert( strcmp( json, "[]" ) == 0 );
+	assert( devices.AddDevice( "11:22:33:44:55:66", -50, 0, data, sizeof( data ), nullptr, 0, &updated ) );
+	assert( !updated && !devices.HasChanged() );
+
+	data[ 2 ] = 79;
+	assert( devices.AddDevice( "11:22:33:44:55:66", -50, 0, data, sizeof( data ), nullptr, 0, &updated ) );
+	assert( updated && devices.HasChanged() );
+	assert( devices.AllToJson( json, sizeof( json ), true, hub ) > 0 );
+	assert( strstr( json, "\"battery\":79" ) != nullptr );
+}
+
+static void testCallbacks()
+{
+	ClientCallbacks callbacks;
+	char url[ 64 ];
+	assert( !callbacks.Add( nullptr, 0 ) );
+	assert( !callbacks.Add( "", 0 ) );
+	assert( callbacks.Add( "http://one", 100 ) );
+	assert( callbacks.Add( "http://two", 100 ) );
+	assert( callbacks.Add( "http://one", 200 ) );
+	assert( callbacks.Find( "one", url, sizeof( url ) ) );
+	assert( strcmp( url, "http://one" ) == 0 );
+	callbacks.Check( 300101 );
+	assert( callbacks.HasCallbacks() );
+	assert( callbacks.Get( 0, url, sizeof( url ) ) );
+	assert( strcmp( url, "http://one" ) == 0 );
+	assert( !callbacks.Get( 1, url, sizeof( url ) ) );
+	callbacks.Check( 300200 );
+	assert( callbacks.HasCallbacks() );
+	callbacks.Check( 300201 );
+	assert( !callbacks.HasCallbacks() );
+
+	assert( callbacks.Add( "http://one", 400000 ) );
+	assert( callbacks.Add( "http://two", 400000 ) );
+	for ( int i = 0; i < 11; i++ )
+	{
+		callbacks.addRefusal( 0 );
+		callbacks.addRefusal( 1 );
+	}
+	callbacks.Check( 400001 );
+	assert( !callbacks.HasCallbacks() );
+}
+
+static void testCommandQueue()
+{
+	CommandQ queue;
+	BLE_COMMAND command;
+	uint8_t data[] = { 0x57, 0x01 };
+	const char* mac = "11:22:33:44:55:66";
+	assert( !queue.Pop( &command ) );
+	assert( !queue.Push( mac, data, 0, "client" ) );
+	assert( !queue.Push( mac, nullptr, sizeof( data ), "client" ) );
+	for ( int i = 0; i < 20; i++ )
+	{
+		data[ 1 ] = static_cast<uint8_t>( i );
+		assert( queue.Push( mac, data, sizeof( data ), "client" ) );
+	}
+	assert( !queue.Push( mac, data, sizeof( data ), "client" ) );
+	for ( int i = 0; i < 10; i++ )
+	{
+		assert( queue.Pop( &command ) );
+		assert( command.DataLen == 2 && command.Data[ 1 ] == i );
+		assert( strcmp( command.Address, mac ) == 0 );
+		assert( strcmp( command.ReplyTo, "client" ) == 0 );
+	}
+	for ( int i = 20; i < 30; i++ )
+	{
+		data[ 1 ] = static_cast<uint8_t>( i );
+		assert( queue.Push( mac, data, sizeof( data ), "client" ) );
+	}
+	data[ 1 ] = 25;
+	assert( queue.Find( mac, data, sizeof( data ) ) );
+	data[ 1 ] = 5;
+	assert( !queue.Find( mac, data, sizeof( data ) ) );
+	for ( int i = 10; i < 30; i++ )
+	{
+		assert( queue.Pop( &command ) );
+		assert( command.DataLen == 2 && command.Data[ 1 ] == i );
+	}
+	assert( !queue.Pop( &command ) );
+}
+
 int main()
 {
 	const char* mac = "11:22:33:44:55:66";
@@ -263,4 +359,7 @@ int main()
 		assert( updated );
 		checkJson( devices, "\"position\":32" );
 	}
+	testChangedDevices();
+	testCallbacks();
+	testCommandQueue();
 }
