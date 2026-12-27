@@ -26,6 +26,17 @@ Learn more: <https://www.amazon.co.uk/dp/B076P8GRWV/ref=cm_sw_em_r_mt_dp_EHPV76A
 by AiTrip Eu
 Learn more: <https://www.amazon.co.uk/dp/B08DR5T897/ref=cm_sw_em_r_mt_dp_1JMZDAYK05AJWEYVM1HS?_encoding=UTF8&psc=1>
 
+### Other candidates (not tested)
+
+These board types match a firmware build target, but have not been hardware-tested with this project. Check the exact listing variant before buying:
+
+* ESP32 DevKit board with an ESP-WROOM-32 module and at least 4 MB flash. Use the standard ESP32 firmware.
+  Amazon search: <https://www.amazon.co.uk/s?k=ESP32+DevKit+V1+ESP-WROOM-32+4MB>
+* ESP32-S3 development board with at least 4 MB flash. Use the ESP32-S3 firmware.
+  Amazon search: <https://www.amazon.co.uk/s?k=ESP32-S3+development+board+4MB+flash>
+
+The firmware needs 2.4 GHz Wi-Fi and Bluetooth LE. PSRAM is not required. Avoid ESP32-S2 boards because the S2 does not include Bluetooth.
+
 ## Installation Method 1 via the Arduino IDE
 
 1. Download the code from this repository and unzip it to a local folder on your computer.
