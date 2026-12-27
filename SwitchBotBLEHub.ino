@@ -34,7 +34,7 @@
 #include <esp_heap_caps.h>
 #include <esp_task_wdt.h>
 
-const char* version = "Hello! SwitchBot BLE Hub V2.19";
+const char* version = "Hello! SwitchBot BLE Hub V2.20";
 
 struct POST_BODY_BUFFER
 {
@@ -42,6 +42,8 @@ struct POST_BODY_BUFFER
 	size_t len;
 	size_t cap;
 };
+
+static const size_t MAX_API_POST_BODY_SIZE = 4096;
 
 static bool IsJsonWhitespace( char c )
 {
@@ -583,7 +585,7 @@ static const char HOME_HTML[] PROGMEM = R"HTMLEOF(
     <div class="wrap">
       <div class="card">
         <h1>SwitchBot BLE Hub</h1>
-        <p class="ver">Version 2.19</p>
+        <p class="ver">Version 2.20</p>
         <div class="links">
           <a class="btn" href="/update">Update firmware</a>
 					<a class="btn" href="/api/v1/stats/page">View runtime stats</a>
@@ -2310,11 +2312,32 @@ static const char HOMEY_MONITOR_HTML[] PROGMEM = R"HTMLEOF(
 				host.innerHTML = h;
 			}
 
+			function fetchMonitorJson(url, timeoutMs) {
+				var controller = typeof AbortController === 'function' ? new AbortController() : null;
+				var timer;
+				var options = { headers: { Accept: 'application/json' }, cache: 'no-store' };
+				if (controller) options.signal = controller.signal;
+				var timeout = new Promise(function(resolve, reject) {
+					timer = setTimeout(function() {
+						reject(new Error('Request timed out: ' + url));
+						if (controller) controller.abort();
+					}, timeoutMs);
+				});
+				var request = Promise.resolve().then(function() {
+					return fetch(url, options);
+				}).then(function(r) {
+					if (!r.ok) throw new Error('HTTP ' + r.status);
+					return r.json();
+				});
+				return Promise.race([request, timeout]).finally(function() {
+					clearTimeout(timer);
+				});
+			}
+
 			function load() {
 				if (monitorFetchInFlight) return;
 				monitorFetchInFlight = true;
-				fetch('/api/v1/homey/monitor', { headers: { Accept: 'application/json' } })
-					.then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+				fetchMonitorJson('/api/v1/homey/monitor', 8000)
 					.then(function(d) {
 						pushData = d.pushUpdates || [];
 						cmdData = d.bleCommands || [];
@@ -2341,8 +2364,11 @@ static const char HOMEY_MONITOR_HTML[] PROGMEM = R"HTMLEOF(
 			}
 
 			function pollBleSeq() {
-				fetch('/api/v1/homey/bleseq')
-					.then(function(r) { return r.json(); })
+				if (document.hidden || monitorFetchInFlight) {
+					bleSeqTimer = setTimeout(pollBleSeq, 500);
+					return;
+				}
+				fetchMonitorJson('/api/v1/homey/bleseq', 8000)
 					.then(function(d) {
 						var seq = Number(d.seq);
 						if (lastBleCommandSeq >= 0 && seq !== lastBleCommandSeq) {
@@ -2350,15 +2376,18 @@ static const char HOMEY_MONITOR_HTML[] PROGMEM = R"HTMLEOF(
 							load();
 						}
 					})
-					.catch(function() {})
+					.catch(function(e) { updateMonitorMeta('BLE updates unavailable: ' + String(e)); })
 					.finally(function() {
 						bleSeqTimer = setTimeout(pollBleSeq, 500);
 					});
 			}
 
 			function pollPushSeq() {
-				fetch('/api/v1/homey/pushseq')
-					.then(function(r) { return r.json(); })
+				if (document.hidden || monitorFetchInFlight) {
+					pushSeqTimer = setTimeout(pollPushSeq, 5000);
+					return;
+				}
+				fetchMonitorJson('/api/v1/homey/pushseq', 8000)
 					.then(function(d) {
 						var seq = Number(d.seq);
 						if (lastPushUpdateSeq >= 0 && seq !== lastPushUpdateSeq) {
@@ -2366,7 +2395,7 @@ static const char HOMEY_MONITOR_HTML[] PROGMEM = R"HTMLEOF(
 							load();
 						}
 					})
-					.catch(function() {})
+					.catch(function(e) { updateMonitorMeta('Push updates unavailable: ' + String(e)); })
 					.finally(function() {
 						pushSeqTimer = setTimeout(pollPushSeq, 5000);
 					});
@@ -3891,7 +3920,7 @@ void streamRawPacketData( const char* MAC, int rssi, const uint8_t* serviceData,
 void handleRoot( AsyncWebServerRequest* request )
 {
 	digitalWrite( led, 1 );
-	request->send( 200, "text/html", HOME_HTML );
+	request->send( request->beginResponse_P( 200, "text/html", ( const uint8_t* )HOME_HTML, sizeof( HOME_HTML ) - 1 ) );
 	digitalWrite( led, 0 );
 }
 
@@ -4228,7 +4257,7 @@ void setup()
 
 	server.on( "/update", HTTP_GET, []( AsyncWebServerRequest* request ) {
 		digitalWrite( led, 1 );
-		request->send( 200, "text/html", OTA_UPDATE_HTML );
+		request->send( request->beginResponse_P( 200, "text/html", ( const uint8_t* )OTA_UPDATE_HTML, sizeof( OTA_UPDATE_HTML ) - 1 ) );
 		digitalWrite( led, 0 );
 	} );
 
@@ -4253,7 +4282,16 @@ void setup()
 
 	server.on( "/api/v1/homey/page", HTTP_GET, []( AsyncWebServerRequest* request ) {
 		digitalWrite( led, 1 );
-		request->send( 200, "text/html", HOMEY_MONITOR_HTML );
+		AsyncWebServerResponse* response = request->beginChunkedResponse( "text/html",
+		    []( uint8_t* buffer, size_t maxLen, size_t index ) -> size_t {
+			    const size_t length = sizeof( HOMEY_MONITOR_HTML ) - 1;
+			    if ( index >= length ) return 0;
+			    const size_t bytes = std::min( std::min( maxLen, ( size_t )1024 ), length - index );
+			    memcpy_P( buffer, HOMEY_MONITOR_HTML + index, bytes );
+			    return bytes;
+		    } );
+		response->addHeader( "Cache-Control", "no-store, no-cache, must-revalidate, max-age=0" );
+		request->send( response );
 		digitalWrite( led, 0 );
 	} );
 
@@ -4308,6 +4346,13 @@ void setup()
 		    }
 
 		    digitalWrite( led, 1 );
+
+		    if ( total > MAX_API_POST_BODY_SIZE )
+		    {
+			    request->send( 413, "text/plain", "Payload Too Large" );
+			    digitalWrite( led, 0 );
+			    return;
+		    }
 
 		    // Body can arrive in multiple chunks. Buffer it and parse only once complete.
 		    if ( index == 0 )
@@ -4679,7 +4724,7 @@ void setup()
 		}
 		else
 		{
-			request->send( 200, "text/html", DEVICES_JSON_HTML );
+			request->send( request->beginResponse_P( 200, "text/html", ( const uint8_t* )DEVICES_JSON_HTML, sizeof( DEVICES_JSON_HTML ) - 1 ) );
 		}
 		digitalWrite( led, 0 );
 	} );
@@ -5410,7 +5455,6 @@ void loop()
 		if ( millis() >= BLESending )
 		{
 			ProcessEncryptedRelay();
-			// Check if there is a BLE command to send
 			BLE_COMMAND BLECommand;
 			if ( BLECommandQ.Pop( &BLECommand ) )
 			{
@@ -5422,8 +5466,6 @@ void loop()
 
 		if ( !otaInProgress && WiFiConnectedLastLoop && BLE_Devices.HasChanged() )
 		{
-			static char outstr[ 50 ];
-
 			lockCallbacks();
 			bool hasCallbacks = OurCallbacks.HasCallbacks();
 			unlockCallbacks();
@@ -5558,6 +5600,19 @@ int SendDeviceChange( const char* host, const char* data, int bytes )
 
 void SendChangedDevices()
 {
+	if ( esp_get_free_heap_size() < 16000 ||
+	     heap_caps_get_largest_free_block( MALLOC_CAP_8BIT ) < 10000 )
+	{
+		static uint32_t lastMemoryWarningAtMs = 0;
+		const uint32_t now = millis();
+		if ( lastMemoryWarningAtMs == 0 || ( uint32_t )( now - lastMemoryWarningAtMs ) >= 15000 )
+		{
+			Serial.println( "Deferring device callbacks: insufficient network heap headroom" );
+			lastMemoryWarningAtMs = now;
+		}
+		return;
+	}
+
 	// This object changed so send to registered callbacks
 	char deviceBuf[ 2048 ];
 	int bytes = BLE_Devices.AllToJson( deviceBuf, sizeof( deviceBuf ), true, macAddress );
@@ -5704,7 +5759,7 @@ void WriteToBLEDevice( BLE_COMMAND* BLECommand )
 							Serial.println( "Waiting for notification" );
 							unsigned long endTime = millis() + 2000;
 							while ( ( BLENotifyLength == 0 ) && ( millis() < endTime ) )
-								;
+								delay( 10 );
 							if ( BLENotifyLength > 0 )
 							{
 								Serial.println( "Got notification" );

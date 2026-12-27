@@ -116,6 +116,11 @@ The firmware needs 2.4 GHz Wi-Fi and Bluetooth LE. PSRAM is not required. Avoid 
 
 Once the board is up and running, take it to a location that is withing range of the SwitchBot device(s) and connect it to a USB PSU. It should detect the BLE devices within a few seconds.
 
+BLE commands and outbound callbacks run sequentially in the Arduino loop to avoid
+an additional task stack and overlapping maintenance/network allocations. BLE
+connection retries can delay loop maintenance. Device callbacks are deferred when
+network heap headroom is low; pending device changes are retained.
+
 ## Updating the firmware OTA
 
 The board also supports Over The Air updates so future updates can be sent directly to the board.
@@ -141,6 +146,16 @@ g++ -std=c++17 -I tests BLE_Device.cpp tests\ble_device_test.cpp -o ble_device_t
 These tests cover BLE parsing, changed-device reporting, callback expiry, and the command queue. They do not require an ESP32.
 
 ## Changelog
+
+### 2.20
+
+* Protected shared BLE device state and command queues with recursive mutexes, replacing the unsafe JSON serialization spin guard.
+* Rejected API POST bodies larger than 4096 bytes before allocating their buffers.
+* Replaced deprecated string copies with bounded copies and rejected oversized device MAC addresses.
+* Served embedded web pages directly from flash and limited Homey page transfers to 1024-byte chunks to reduce heap pressure.
+* Added Homey monitor request timeouts and error reporting, and paused sequence polling while loading monitor data or when the page is hidden.
+* Deferred outbound device callbacks when network heap headroom is low, preserving pending device changes.
+* Added focused host tests for string truncation and oversized MAC addresses. Both ESP32 and ESP32-S3 firmware builds passed; hardware testing showed improved stability while switching web pages and controlling an encrypted lock.
 
 ### 2.19
 

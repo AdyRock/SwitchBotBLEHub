@@ -170,6 +170,7 @@ struct SWITCHBOT
 class BLE_Device
 {
   private:
+	void* StateMutex;
 	BLE_DEVICE BLE_devices[ 50 ];
 	uint8_t NumDevices;
 	bool Changed;
@@ -212,10 +213,7 @@ class BLE_Device
 	int AllToJson( char* Buf, int BufSize, bool OnlyChanged, char* macAddress );
 	void ClearChanged();
 	bool HasChanged();
-	int GetNumberOfDevices()
-	{
-		return NumDevices;
-	};
+	int GetNumberOfDevices();
 };
 
 struct CALL_BACK
@@ -250,6 +248,7 @@ class CommandQ
 {
   private:
 #define QSize 20
+	void* QueueMutex;
 	BLE_COMMAND Callbacks[ QSize ];
 	int NumQd;
 	int QEntry;

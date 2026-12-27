@@ -18,9 +18,61 @@
 
 #include "Arduino.h"
 #include "BLE_Device.h"
+#ifdef ARDUINO
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+namespace
+{
+void CopyString( char* destination, size_t capacity, const char* source )
+{
+	size_t length = 0;
+	while ( length + 1 < capacity && source[ length ] != '\0' )
+	{
+		destination[ length ] = source[ length ];
+		length++;
+	}
+	if ( capacity > 0 )
+	{
+		destination[ length ] = '\0';
+	}
+}
+
+class RecursiveMutexGuard
+{
+  public:
+	explicit RecursiveMutexGuard( void* mutex )
+	    : handle( mutex ), locked( false )
+	{
+#ifdef ARDUINO
+		if ( handle != nullptr )
+		{
+			locked = ( xSemaphoreTakeRecursive( static_cast<SemaphoreHandle_t>( handle ), portMAX_DELAY ) == pdTRUE );
+		}
+#else
+		(void)handle;
+#endif
+	}
+
+	~RecursiveMutexGuard()
+	{
+#ifdef ARDUINO
+		if ( locked )
+		{
+			xSemaphoreGiveRecursive( static_cast<SemaphoreHandle_t>( handle ) );
+		}
+#endif
+	}
+
+  private:
+	void* handle;
+	bool locked;
+};
+}
 
 #define BULB_DATA_SIZE 14
 #define BULB_DATA_ID 'u'
@@ -477,6 +529,11 @@ static int AppendJsonf( char* buf, int bufSize, int pos, bool& truncated, const 
 
 BLE_Device::BLE_Device()
 {
+#ifdef ARDUINO
+	StateMutex = xSemaphoreCreateRecursiveMutex();
+#else
+	StateMutex = nullptr;
+#endif
 	NumDevices = 0;
 	Changed = false;
 
@@ -486,15 +543,23 @@ BLE_Device::BLE_Device()
 
 BLE_Device::~BLE_Device()
 {
+#ifdef ARDUINO
+	if ( StateMutex != nullptr )
+	{
+		vSemaphoreDelete( static_cast<SemaphoreHandle_t>( StateMutex ) );
+	}
+#endif
 }
 
 bool BLE_Device::HasChanged()
 {
+	RecursiveMutexGuard guard( StateMutex );
 	return Changed;
 }
 
 int BLE_Device::FindDevice( const char* MAC )
 {
+	RecursiveMutexGuard guard( StateMutex );
 	for ( uint8_t i = 0; i < NumDevices; i++ )
 	{
 		if ( strcmpnc( BLE_devices[ i ].MAC, MAC ) == true )
@@ -513,6 +578,7 @@ bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t
                             uint8_t ManufactureDataSize, bool* dataUpdated,
                             bool* failedValidation, bool* unknownType, uint16_t serviceUuid )
 {
+	RecursiveMutexGuard guard( StateMutex );
 	if ( dataUpdated != nullptr )
 	{
 		*dataUpdated = false;
@@ -524,6 +590,16 @@ bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t
 	if ( unknownType != nullptr )
 	{
 		*unknownType = false;
+	}
+
+	if ( MAC == nullptr || strlen( MAC ) >= sizeof( BLE_devices[ 0 ].MAC ) )
+	{
+		Serial.println( "Failed to add device: invalid MAC address length" );
+		if ( failedValidation != nullptr )
+		{
+			*failedValidation = true;
+		}
+		return false;
 	}
 
 	uint8_t normalizedUltraMax[ 7 ] = { 0, 0, 0, 0, 0x11, 0x9f, 0xb8 };
@@ -588,7 +664,7 @@ bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t
 
 	// Serial.printf( "Added %s @ %i\n", MAC, NumDevices );
 
-	strcpy( BLE_devices[ NumDevices ].MAC, MAC );
+	CopyString( BLE_devices[ NumDevices ].MAC, sizeof( BLE_devices[ NumDevices ].MAC ), MAC );
 	toUpperInPlace( BLE_devices[ NumDevices ].MAC );
 
 	switch ( modelType )
@@ -726,6 +802,7 @@ bool BLE_Device::AddDevice( const char* MAC, int rssi, uint8_t addrType, uint8_t
 
 uint8_t BLE_Device::GetDeviceAddressType( const char* MAC )
 {
+	RecursiveMutexGuard guard( StateMutex );
 	int i = FindDevice( MAC );
 	if ( i >= 0 )
 	{
@@ -739,6 +816,7 @@ bool BLE_Device::CompareDevice( uint8_t Index, int rssi, uint8_t* BLEData,
                                 uint8_t BLEDataSize, uint8_t* ManufactureData,
                                 uint8_t ManufactureDataSize )
 {
+	RecursiveMutexGuard guard( StateMutex );
 	uint8_t modelType = DeviceType( BLEData, BLEDataSize );
 	switch ( modelType )
 	{
@@ -982,6 +1060,7 @@ bool BLE_Device::UpdateDevice( uint8_t Index, int rssi, uint8_t* BLEData,
                                uint8_t BLEDataSize, uint8_t* ManufactureData,
                                uint8_t ManufactureDataSize )
 {
+	RecursiveMutexGuard guard( StateMutex );
 	if ( !ValidateData( BLEData[ 0 ], BLEData, BLEDataSize, ManufactureData,
 	                    ManufactureDataSize ) )
 	{
@@ -1082,6 +1161,7 @@ bool BLE_Device::UpdateDevice( uint8_t Index, int rssi, uint8_t* BLEData,
 // Returns false if Index is beyond the last entry
 bool BLE_Device::GetSWDevice( uint8_t Index, SWITCHBOT& Device )
 {
+	RecursiveMutexGuard guard( StateMutex );
 	if ( Index < NumDevices )
 	{
 		if ( !parseDevice( BLE_devices[ Index ], Device ) )
@@ -1114,6 +1194,7 @@ static int AppendLockJson( char* buf, int size, int pos, bool& truncated,
 int BLE_Device::DeviceToJson( uint8_t Index, char* Buf, int BufSize,
                               char* macAddress )
 {
+	RecursiveMutexGuard guard( StateMutex );
 	SWITCHBOT Device;
 	if ( GetSWDevice( Index, Device ) )
 	{
@@ -1460,13 +1541,7 @@ int BLE_Device::DeviceToJson( uint8_t Index, char* Buf, int BufSize,
 int BLE_Device::AllToJson( char* Buf, int BufSize, bool OnlyChanged,
                            char* macAddress )
 {
-	static boolean inAllToJson = false;
-
-	while ( inAllToJson )
-	{
-	};
-
-	inAllToJson = true;
+	RecursiveMutexGuard guard( StateMutex );
 
 	if ( OnlyChanged )
 	{
@@ -1506,7 +1581,6 @@ int BLE_Device::AllToJson( char* Buf, int BufSize, bool OnlyChanged,
 	{
 		Buf[ 1 ] = ']';
 		Buf[ 2 ] = 0;
-		inAllToJson = false;
 		return 0;
 	}
 
@@ -1516,18 +1590,24 @@ int BLE_Device::AllToJson( char* Buf, int BufSize, bool OnlyChanged,
 
 	// Serial.println( Buf );
 
-	inAllToJson = false;
 	return totaleBytes;
 }
 
 void BLE_Device::ClearChanged()
 {
+	RecursiveMutexGuard guard( StateMutex );
 	for ( uint8_t i = 0; i < NumDevices; i++ )
 	{
 		BLE_devices[ i ].Changed = false;
 	}
 
 	Changed = false;
+}
+
+int BLE_Device::GetNumberOfDevices()
+{
+	RecursiveMutexGuard guard( StateMutex );
+	return NumDevices;
 }
 
 // ********************************* Private functions
@@ -1545,7 +1625,7 @@ bool BLE_Device::parseDevice( BLE_DEVICE& Device, SWITCHBOT& SW_Device )
 	}
 
 	SW_Device.model = ( Device.Data[ 0 ] & 0x7F );
-	strcpy( SW_Device.MAC, Device.MAC );
+	CopyString( SW_Device.MAC, sizeof( SW_Device.MAC ), Device.MAC );
 	SW_Device.rssi = Device.rssi;
 
 	switch ( SW_Device.model )
@@ -2209,8 +2289,7 @@ bool ClientCallbacks::Add( const char* url, unsigned long t )
 
 	Callbacks[ NumCallbacks ].activatedTime = t;
 	Callbacks[ NumCallbacks ].refusals = 0;
-	strncpy( Callbacks[ NumCallbacks ].url, url, sizeof( Callbacks[ NumCallbacks ].url ) - 1 );
-	Callbacks[ NumCallbacks ].url[ sizeof( Callbacks[ NumCallbacks ].url ) - 1 ] = 0;
+	CopyString( Callbacks[ NumCallbacks ].url, sizeof( Callbacks[ NumCallbacks ].url ), url );
 	NumCallbacks++;
 
 	Serial.printf( "Request OK, URI %s has been added.\n", url );
@@ -2233,8 +2312,7 @@ bool ClientCallbacks::Find( const char* base_url, char* full_url, int bufSize )
 			{
 				return false;
 			}
-			strncpy( full_url, Callbacks[ i ].url, bufSize - 1 );
-			full_url[ bufSize - 1 ] = 0;
+			CopyString( full_url, bufSize, Callbacks[ i ].url );
 			return true;
 		}
 	}
@@ -2250,8 +2328,7 @@ bool ClientCallbacks::Get( uint8_t Index, char* buf, int BufLength )
 		{
 			return false;
 		}
-		strncpy( buf, Callbacks[ Index ].url, BufLength - 1 );
-		buf[ BufLength - 1 ] = 0;
+		CopyString( buf, BufLength, Callbacks[ Index ].url );
 		return true;
 	}
 
@@ -2334,6 +2411,11 @@ bool ClientCallbacks::HasCallbacks()
 
 CommandQ::CommandQ()
 {
+#ifdef ARDUINO
+	QueueMutex = xSemaphoreCreateRecursiveMutex();
+#else
+	QueueMutex = nullptr;
+#endif
 	NumQd = 0;
 	QEntry = 0;
 	QExit = 0;
@@ -2341,11 +2423,18 @@ CommandQ::CommandQ()
 
 CommandQ::~CommandQ()
 {
+#ifdef ARDUINO
+	if ( QueueMutex != nullptr )
+	{
+		vSemaphoreDelete( static_cast<SemaphoreHandle_t>( QueueMutex ) );
+	}
+#endif
 }
 
 // Searche the queue to see if that request is already there
 bool CommandQ::Find( const char* Address, const uint8_t* Data, uint8_t DataLen )
 {
+	RecursiveMutexGuard guard( QueueMutex );
 	if ( ( Address == nullptr ) || ( Data == nullptr ) || ( DataLen == 0 ) )
 	{
 		return false;
@@ -2385,6 +2474,7 @@ bool CommandQ::Find( const char* Address, const uint8_t* Data, uint8_t DataLen )
 
 bool CommandQ::Push( const char* Address, const uint8_t* Data, uint8_t DataLen, const char* ReplyTo )
 {
+	RecursiveMutexGuard guard( QueueMutex );
 	if ( ( Address == nullptr ) || ( Data == nullptr ) || ( ReplyTo == nullptr ) ||
 	     ( DataLen == 0 ) || ( DataLen > sizeof( BLE_COMMAND::Data ) ) )
 	{
@@ -2402,10 +2492,8 @@ bool CommandQ::Push( const char* Address, const uint8_t* Data, uint8_t DataLen, 
 			QEntry = 0;
 		}
 
-		strncpy( entry->Address, Address, sizeof( entry->Address ) - 1 );
-		entry->Address[ sizeof( entry->Address ) - 1 ] = 0;
-		strncpy( entry->ReplyTo, ReplyTo, sizeof( entry->ReplyTo ) - 1 );
-		entry->ReplyTo[ sizeof( entry->ReplyTo ) - 1 ] = 0;
+		CopyString( entry->Address, sizeof( entry->Address ), Address );
+		CopyString( entry->ReplyTo, sizeof( entry->ReplyTo ), ReplyTo );
 		memcpy( entry->Data, Data, DataLen );
 		entry->DataLen = DataLen;
 
@@ -2417,6 +2505,7 @@ bool CommandQ::Push( const char* Address, const uint8_t* Data, uint8_t DataLen, 
 
 bool CommandQ::Pop( BLE_COMMAND* pBLE_Command )
 {
+	RecursiveMutexGuard guard( QueueMutex );
 	if ( NumQd > 0 )
 	{
 		NumQd--;

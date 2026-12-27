@@ -23,6 +23,9 @@ static void testChangedDevices()
 	char hub[] = "AA:BB:CC:DD:EE:FF";
 	bool updated = false;
 
+	bool failed = false;
+	assert( !devices.AddDevice( "11:22:33:44:55:667", -50, 0, data, sizeof( data ), nullptr, 0, &updated, &failed ) );
+	assert( failed && devices.GetNumberOfDevices() == 0 );
 	assert( devices.AddDevice( "11:22:33:44:55:66", -50, 0, data, sizeof( data ), nullptr, 0, &updated ) );
 	assert( updated && devices.HasChanged() );
 	assert( devices.AllToJson( json, sizeof( json ), true, hub ) > 0 );
@@ -51,6 +54,11 @@ static void testCallbacks()
 	assert( callbacks.Add( "http://one", 200 ) );
 	assert( callbacks.Find( "one", url, sizeof( url ) ) );
 	assert( strcmp( url, "http://one" ) == 0 );
+	char shortUrl[ 5 ];
+	assert( callbacks.Find( "one", shortUrl, sizeof( shortUrl ) ) );
+	assert( strcmp( shortUrl, "http" ) == 0 );
+	assert( callbacks.Get( 0, shortUrl, 1 ) );
+	assert( shortUrl[ 0 ] == '\0' );
 	callbacks.Check( 300101 );
 	assert( callbacks.HasCallbacks() );
 	assert( callbacks.Get( 0, url, sizeof( url ) ) );
@@ -109,6 +117,11 @@ static void testCommandQueue()
 		assert( command.DataLen == 2 && command.Data[ 1 ] == i );
 	}
 	assert( !queue.Pop( &command ) );
+	assert( queue.Push( "11:22:33:44:55:667", data, sizeof( data ),
+	                    "123456789012345678901234567890123456789012345678901" ) );
+	assert( queue.Pop( &command ) );
+	assert( strcmp( command.Address, mac ) == 0 );
+	assert( strlen( command.ReplyTo ) == sizeof( command.ReplyTo ) - 1 );
 }
 
 int main()
